@@ -19,6 +19,7 @@ import (
 	"github.com/scottzirkel/underdog/internal/model"
 	"github.com/scottzirkel/underdog/internal/server"
 	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/scottzirkel/underdog/internal/tracestore"
 	"github.com/scottzirkel/underdog/web"
 )
 
@@ -99,7 +100,13 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	}
 	defer logs.Close()
 	logs.Redactor = cfg.Logs.Redactor()
-	return server.New(cfg, st, logs, web.FS(), version, log).Run(ctx)
+	traces, err := tracestore.Open(cfg.TracesDir(), cfg.Traces.Retention)
+	if err != nil {
+		return err
+	}
+	defer traces.Close()
+	traces.Redactor = logs.Redactor
+	return server.New(cfg, st, logs, traces, web.FS(), version, log).Run(ctx)
 }
 
 func runAgent(ctx context.Context, args []string, log *slog.Logger) error {

@@ -21,6 +21,12 @@ logs:
   redact: on              # on or off
   redact_keys: []         # more field names to mask, e.g. [email, phone]
 
+# Spans sent over OpenTelemetry. Secrets are masked as logs.redact says.
+traces:
+  dir: ""                 # default: next to db, e.g. underdog-traces/
+  retention: 168h         # default: the same as logs.retention
+  max_size: ""            # e.g. 20GB; when set, the oldest days go first
+
 # Optional basic auth for the dashboard and read API. Leave both empty when
 # the server already sits behind a VPN or an authenticating proxy.
 ui:
@@ -61,4 +67,19 @@ alerts:
       tags: { level: error }
       op: ">"
       threshold: 50
+      for: 5m
+    # Or count the lines that match any log search over a window. Saved
+    # searches on the Logs page can carry an alert like this too.
+    - name: Payments declining
+      logs: 'service:payments "declined"'
+      window: 5m          # default 5m
+      op: ">"
+      threshold: 20
+    # Metrics sent over OpenTelemetry work like any other: a histogram
+    # becomes .p50, .p95 and .p99 series, with the unit in the name.
+    - name: Slow checkout
+      metric: http.server.request.duration.p95_seconds
+      tags: { service: checkout }
+      op: ">"
+      threshold: 1
       for: 5m

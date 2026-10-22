@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -36,18 +35,11 @@ func (s *Server) handleLogIngest(w http.ResponseWriter, r *http.Request) {
 // handleOTLPLogs accepts OpenTelemetry log exports over HTTP, in protobuf
 // or JSON, so apps can point their OTLP log exporter straight at underdog.
 func (s *Server) handleOTLPLogs(w http.ResponseWriter, r *http.Request) {
+	raw, ok := otlpBody(w, r)
+	if !ok {
+		return
+	}
 	ct := r.Header.Get("Content-Type")
-	b, err := body(w, r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	defer b.Close()
-	raw, err := io.ReadAll(b)
-	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "body too large")
-		return
-	}
 	payloads, err := otlp.DecodeLogs(raw, ct)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -60,13 +52,7 @@ func (s *Server) handleOTLPLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// An empty ExportLogsServiceResponse means full success.
-	if strings.Contains(ct, "json") {
-		writeJSON(w, http.StatusOK, struct{}{})
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-protobuf")
-	w.WriteHeader(http.StatusOK)
+	otlpOK(w, ct)
 }
 
 // logQuery reads the filters shared by the log endpoints: q (search text),

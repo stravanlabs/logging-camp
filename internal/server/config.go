@@ -22,11 +22,12 @@ type Config struct {
 	DB        string        `yaml:"db"`
 	Retention time.Duration `yaml:"retention"`
 	// PublicURL is where people reach the UI. Alert messages link to it.
-	PublicURL string      `yaml:"public_url"`
-	APIKeys   []string    `yaml:"api_keys"`
-	UI        UIConfig    `yaml:"ui"`
-	Alerts    AlertConfig `yaml:"alerts"`
-	Logs      LogsConfig  `yaml:"logs"`
+	PublicURL string       `yaml:"public_url"`
+	APIKeys   []string     `yaml:"api_keys"`
+	UI        UIConfig     `yaml:"ui"`
+	Alerts    AlertConfig  `yaml:"alerts"`
+	Logs      LogsConfig   `yaml:"logs"`
+	Traces    TracesConfig `yaml:"traces"`
 }
 
 // LogsConfig controls log storage: one SQLite file per day in Dir.
@@ -62,6 +63,27 @@ func (c Config) LogsDir() string {
 		return c.Logs.Dir
 	}
 	return strings.TrimSuffix(c.DB, filepath.Ext(c.DB)) + "-logs"
+}
+
+// TracesConfig controls span storage: one SQLite file per day in Dir.
+// Secrets are masked as logs.redact says.
+type TracesConfig struct {
+	// Dir defaults to a folder next to the metrics database, such as
+	// underdog-traces/ beside underdog.db.
+	Dir string `yaml:"dir"`
+	// Retention defaults to the logs retention.
+	Retention time.Duration `yaml:"retention"`
+	// MaxSize caps disk use, such as "20GB". Empty means no cap.
+	MaxSize  string `yaml:"max_size"`
+	MaxBytes int64  `yaml:"-"`
+}
+
+// TracesDir is where trace files go.
+func (c Config) TracesDir() string {
+	if c.Traces.Dir != "" {
+		return c.Traces.Dir
+	}
+	return strings.TrimSuffix(c.DB, filepath.Ext(c.DB)) + "-traces"
 }
 
 // UIConfig turns on HTTP basic auth for the dashboard and read API.
@@ -180,6 +202,16 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("logs.max_size: %w", err)
 		}
 		cfg.Logs.MaxBytes = n
+	}
+	if cfg.Traces.Retention <= 0 {
+		cfg.Traces.Retention = cfg.Logs.Retention
+	}
+	if cfg.Traces.MaxSize != "" {
+		n, err := parseSize(cfg.Traces.MaxSize)
+		if err != nil {
+			return cfg, fmt.Errorf("traces.max_size: %w", err)
+		}
+		cfg.Traces.MaxBytes = n
 	}
 	return cfg, cfg.validate()
 }

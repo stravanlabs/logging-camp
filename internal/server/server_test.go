@@ -20,6 +20,7 @@ import (
 	"github.com/scottzirkel/underdog/internal/logstore"
 	"github.com/scottzirkel/underdog/internal/model"
 	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/scottzirkel/underdog/internal/tracestore"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -36,6 +37,11 @@ func newTestServer(t *testing.T, cfg Config) (*Server, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { logs.Close() })
+	traces, err := tracestore.Open(filepath.Join(t.TempDir(), "traces"), 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { traces.Close() })
 	if cfg.APIKeys == nil {
 		cfg.APIKeys = []string{"secret"}
 	}
@@ -45,7 +51,7 @@ func newTestServer(t *testing.T, cfg Config) (*Server, *store.Store) {
 	if cfg.Logs.Retention == 0 {
 		cfg.Logs.Retention = 7 * 24 * time.Hour
 	}
-	return New(cfg, st, logs, nil, "test", quiet), st
+	return New(cfg, st, logs, traces, nil, "test", quiet), st
 }
 
 func do(t *testing.T, h http.Handler, method, path string, body io.Reader, hdr map[string]string) *httptest.ResponseRecorder {

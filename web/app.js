@@ -71,6 +71,7 @@ function unitFor(metric) {
   if (/_bytes_per_s$/.test(metric)) return 'bps';
   if (/_bytes$/.test(metric)) return 'bytes';
   if (/_seconds$/.test(metric)) return 'secs';
+  if (/_per_s$/.test(metric)) return 'rate';
   return 'num';
 }
 
@@ -86,7 +87,8 @@ function fmt(v, unit) {
     case 'pct': return trim(v, Math.abs(v) >= 10 ? 0 : 1) + '%';
     case 'bytes': return fmtBytes(v);
     case 'bps': return fmtBytes(v) + '/s';
-    case 'secs': return fmtDuration(v);
+    case 'secs': return fmtSeconds(v);
+    case 'rate': return compact(v) + '/s';
     default: return compact(v);
   }
 }
@@ -106,6 +108,16 @@ function compact(v) {
   if (a >= 1e4) return trim(v / 1e3, 1) + 'K';
   if (a >= 100) return trim(v, 0);
   return trim(v, 2);
+}
+
+// fmtSeconds shows a measured time, such as a request's, down to
+// microseconds.
+function fmtSeconds(v) {
+  const a = Math.abs(v);
+  if (a === 0 || a >= 60) return fmtDuration(v);
+  if (a < 1e-3) return trim(v * 1e6, a < 1e-5 ? 1 : 0) + 'µs';
+  if (a < 1) return trim(v * 1e3, a < 1e-2 ? 1 : 0) + 'ms';
+  return trim(v, a < 10 ? 2 : 1) + 's';
 }
 
 function fmtDuration(sec) {
@@ -599,6 +611,8 @@ async function route() {
   else if (path === '/explore') view = exploreView(params, main, toolbar);
   else if (path === '/alerts') view = alertsView(main, toolbar);
   else if (path === '/logs') view = logsView(params, main, toolbar);
+  else if (path === '/traces') view = tracesView(params, main, toolbar);
+  else if (path.startsWith('/trace/')) view = traceView(decodeURIComponent(path.slice(7)), main, toolbar);
   else view = hostsView(main, toolbar);
   app.view = view;
   setNav(view.nav);
@@ -1969,6 +1983,7 @@ function logsView(params, main, toolbar) {
       attrs.length ? h('div', { class: 'fields-title' }, 'Fields') : null,
       attrs.length ? h('dl', { class: 'meta fields' }, attrs.map(([k, v]) => fieldRow(k, v, h('span', { class: 'fv' }, marked(v, re))))) : null,
       h('div', { class: 'actions' }, ctxBtn,
+        TRACE_ID.test(l.attrs?.trace_id || '') ? h('a', { class: 'btn', href: '#/trace/' + l.attrs.trace_id }, 'View trace') : null,
         metricHosts.has(l.host) ? h('a', { class: 'btn', href: `#/host/${encodeURIComponent(l.host)}?at=${Math.floor(l.ts / 1000)}` }, 'Host metrics at this time') : null,
         h('button', { class: 'btn', type: 'button', onclick: narrow(hostIn, l.host) }, 'Only this host'),
         h('button', { class: 'btn', type: 'button', onclick: narrow(sourceIn, l.source) }, 'Only this source'),
@@ -2213,6 +2228,390 @@ function logsView(params, main, toolbar) {
 }
 
 // ---------- boot ----------
+
+// ---------- traces ----------
+
+const TRACE_EXAMPLES = [
+  ['status:error', 'Requests that failed'],
+  ['duration:>500ms', 'Slower than half a second'],
+  ['service:checkout', 'One service’s requests'],
+  ['http.route:/api/*', 'Routes that match; * matches anything'],
+  ['http.response.status_code:>=500', 'Attributes compare as numbers too'],
+  ['-name:"GET /health"', 'Leave out health checks'],
+  ['timeout', 'Text in the name, the error or any attribute'],
+];
+
+const TRACE_ID = /^[0-9a-f]{32}$/;
+const SVC_COLORS = 7; // --s1 to --s7; --s8 is too close to the error red
+let tracesHash = '#/traces'; // the request list last shown, to go back to
+
+function fmtUs(us) { return fmtSeconds(us / 1e6); }
+
+// fmtRate shows a request rate in the unit that keeps it readable.
+function fmtRate(perSec) {
+  if (perSec >= 1 || perSec === 0) return compact(perSec) + '/s';
+  if (perSec * 60 >= 1) return trim(perSec * 60, 1) + '/min';
+  return trim(perSec * 3600, 1) + '/h';
+}
+
+function httpStatus(attrs) {
+  return attrs?.['http.response.status_code'] || attrs?.['http.status_code'] || '';
+}
+
+function tracesView(params, main, toolbar) {
+  document.title = 'Traces · underdog';
+  const state = { q: params.get('q') || '', sort: params.get('sort') === 'slowest' ? 'slowest' : 'newest' };
+  const openSvc = new Set();
+  let gen = 0;
+  let last = null;
+
+  const searchIn = h('input', {
+    class: 'search', type: 'search', value: state.q, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Search requests',
+    placeholder: 'Search: status:error duration:>500ms http.route:/api/*',
+  });
+  const searchErr = h('div', { class: 'search-error', role: 'alert', hidden: true });
+  const help = h('div', { class: 'search-help', hidden: true },
+    h('div', { class: 'examples' }, TRACE_EXAMPLES.map(([ex, what]) => h('div', null,
+      h('button', { class: 'linkish', type: 'button', onclick: () => { searchIn.value = ex; apply(); } }, ex),
+      h('span', { class: 'muted' }, what)))));
+  const helpBtn = h('button', {
+    class: 'btn help-toggle', type: 'button', 'aria-expanded': 'false', 'aria-label': 'Search help', title: 'Search help',
+    onclick: () => { help.hidden = !help.hidden; helpBtn.setAttribute('aria-expanded', String(!help.hidden)); },
+  }, '?');
+  let typing = null;
+  searchIn.addEventListener('input', () => {
+    clearTimeout(typing);
+    if (!/:$/.test(searchIn.value)) typing = setTimeout(apply, 400);
+  });
+  searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); apply(); } });
+  toolbar.classList.add('pinned');
+  toolbar.append(rangePicker(apply), h('div', { class: 'field grow' }, searchIn), helpBtn, searchErr, help);
+
+  const sortGroup = h('div', { class: 'segmented view-toggle', role: 'group', 'aria-label': 'Sort' },
+    [['newest', 'Newest'], ['slowest', 'Slowest']].map(([v, label]) => h('button', {
+      type: 'button', 'aria-pressed': String(state.sort === v),
+      onclick: (e) => {
+        state.sort = v;
+        sortGroup.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+        apply();
+      },
+    }, label)));
+  const svcSub = h('div', { class: 'sub' });
+  const svcBody = h('div', { class: 'table-wrap' });
+  const listSub = h('div', { class: 'sub' });
+  const listBody = h('div', { class: 'tracelist', role: 'list' });
+  const svcCard = h('section', { class: 'card svc-card' },
+    h('div', { class: 'card-head' }, h('div', null, h('h3', null, 'Services'), svcSub)), svcBody);
+  const listCard = h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('div', null, h('h3', null, 'Requests'), listSub), sortGroup), listBody);
+  main.append(svcCard, listCard);
+
+  function apply() {
+    state.q = searchIn.value.trim();
+    history.replaceState(null, '', '#/traces?' + q({ q: state.q, sort: state.sort === 'slowest' ? 'slowest' : null }));
+    tracesHash = location.hash;
+    refresh();
+  }
+
+  function addTerm(term) {
+    const terms = searchIn.value.trim();
+    if (!terms.split(/\s+/).includes(term)) searchIn.value = (terms + ' ' + term).trim();
+    apply();
+    window.scrollTo({ top: 0 });
+  }
+
+  function errCell(errors, requests) {
+    if (!errors) return h('span', { class: 'muted' }, 'None');
+    const pct = (errors / requests) * 100;
+    const label = (pct < 1 ? trim(pct, 1) : trim(pct, 0)) + '%';
+    return h('span', { class: 'num' }, status(pct >= 5 ? 'firing' : 'pending', label), h('span', { class: 'muted' }, ` ${countFmt.format(errors)}`));
+  }
+
+  function drawServices(res) {
+    const secs = Math.max(1, (res.to - res.from) / 1000);
+    const svcs = res.services;
+    svcSub.textContent = svcs.length ? 'Requests each service handled, with how many failed and how long they took' : '';
+    if (!svcs.length) { svcCard.hidden = true; return; }
+    svcCard.hidden = false;
+    const rows = [];
+    for (const st of svcs) {
+      const isOpen = openSvc.has(st.name);
+      const toggle = () => { if (openSvc.has(st.name)) openSvc.delete(st.name); else openSvc.add(st.name); drawServices(res); };
+      rows.push(h('tr', { class: isOpen ? 'open' : '', onclick: toggle },
+        h('td', null, h('button', { class: 'svc-name', type: 'button', 'aria-expanded': String(isOpen), onclick: (e) => { e.stopPropagation(); toggle(); } },
+          h('span', { class: 'chev', 'aria-hidden': 'true' }, isOpen ? '▾' : '▸'), st.name)),
+        h('td', { class: 'num' }, countFmt.format(st.requests), h('span', { class: 'muted rate' }, ` · ${fmtRate(st.requests / secs)}`)),
+        h('td', null, trendBars(st.trend, 'other')),
+        h('td', null, errCell(st.errors, st.requests)),
+        h('td', { class: 'num' }, fmtUs(st.p50)),
+        h('td', { class: 'num' }, fmtUs(st.p95)),
+        h('td', { class: 'num' }, fmtUs(st.p99))));
+      if (!isOpen) continue;
+      rows.push(h('tr', { class: 'ops' }, h('td', { colspan: 7 },
+        h('table', { class: 'optable' },
+          h('thead', null, h('tr', null, ['Operation', 'Requests', 'Errors', 'p50', 'p95', 'p99'].map((t) => h('th', null, t)))),
+          h('tbody', null, st.operations.map((op) => h('tr', {
+            title: 'Show only these requests',
+            onclick: () => addTerm(`service:${st.name.includes(' ') ? `"${st.name}"` : st.name} name:"${op.name}"`),
+          },
+          h('td', { class: 'opname' }, op.name),
+          h('td', { class: 'num' }, countFmt.format(op.requests), h('span', { class: 'muted rate' }, ` · ${fmtRate(op.requests / secs)}`)),
+          h('td', null, errCell(op.errors, op.requests)),
+          h('td', { class: 'num' }, fmtUs(op.p50)),
+          h('td', { class: 'num' }, fmtUs(op.p95)),
+          h('td', { class: 'num' }, fmtUs(op.p99)))))),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn', type: 'button', onclick: () => addTerm(`service:${st.name}`) }, `Only ${st.name} requests`),
+          h('a', { class: 'btn', href: '#/logs?' + q({ q: `service:${st.name}` }) }, `${st.name} logs`)))));
+    }
+    fill(svcBody, h('table', { class: 'hosts services' },
+      h('thead', null, h('tr', null, ['Service', 'Requests', 'Over time', 'Errors', 'p50', 'p95', 'p99'].map((t) => h('th', null, t)))),
+      h('tbody', null, rows)));
+  }
+
+  function drawList(traces) {
+    const what = state.sort === 'slowest' ? 'slowest' : 'newest';
+    listSub.textContent = traces.length ? `The ${traces.length === 1 ? '' : countFmt.format(traces.length) + ' '}${what} in the last ${app.range}` : '';
+    if (!traces.length) {
+      fill(listBody, state.q
+        ? h('div', { class: 'empty-state' }, h('h2', null, 'No requests match'),
+          h('p', null, 'Try a longer time range, or loosen the search.'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { searchIn.value = ''; apply(); } }, 'Clear search'))
+        : h('div', { class: 'empty-state' }, h('h2', null, 'No traces yet'),
+          h('p', null, 'Point any OpenTelemetry SDK or Collector at underdog over HTTP. Requests show up here within seconds.'),
+          h('pre', null, `OTEL_EXPORTER_OTLP_ENDPOINT=${location.origin}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"`)));
+      return;
+    }
+    const longest = Math.max(1, ...traces.map((t) => t.duration));
+    fill(listBody, traces.map((t) => {
+      const code = httpStatus(t.attrs);
+      return h('a', { class: 'trow' + (t.error ? ' lv-error' : ''), href: '#/trace/' + t.trace_id, role: 'listitem' },
+        h('span', { class: 'tt num' }, logTime(Math.floor(t.start / 1000))),
+        h('span', { class: 'tsvc' }, t.service),
+        h('span', { class: 'tname' }, t.name, code ? h('span', { class: 'chip' }, code) : null),
+        h('span', { class: 'tdur num' }, h('span', { class: 'bar' }, h('i', { style: `width:${Math.max(1, (t.duration / longest) * 100).toFixed(1)}%` })), fmtUs(t.duration)),
+        h('span', { class: 'tspans muted num' }, `${t.spans} span${t.spans === 1 ? '' : 's'}`, t.services.length > 1 ? ` · ${t.services.length} services` : ''),
+        h('span', { class: 'tstat' }, t.error ? status('firing', 'Error') : t.errors ? h('span', { class: 'muted' }, `${t.errors} failed inside`) : null));
+    }));
+  }
+
+  return {
+    nav: 'traces',
+    async refresh() {
+      const my = ++gen;
+      const base = { q: state.q, range: rangeSeconds() + 's' };
+      let svcs, list;
+      try {
+        [svcs, list] = await Promise.all([
+          api('/api/v1/services?' + q({ ...base, buckets: 40 })),
+          api('/api/v1/traces?' + q({ ...base, sort: state.sort === 'slowest' ? 'slowest' : null, limit: 100 })),
+        ]);
+      } catch (err) {
+        if (my !== gen) return;
+        if (err instanceof HTTPError && err.status === 400) {
+          searchErr.textContent = err.message;
+          searchErr.hidden = false;
+          if (!last) drawList([]);
+          return;
+        }
+        throw err;
+      }
+      if (my !== gen) return;
+      searchErr.hidden = true;
+      last = [svcs, list];
+      drawServices(svcs);
+      drawList(list.traces);
+    },
+  };
+}
+
+// layoutTrace orders spans as a tree, each after its parent, siblings by
+// start time. Spans whose parent never arrived start their own branch.
+function layoutTrace(spans) {
+  const byId = new Map(spans.map((sp) => [sp.span_id, sp]));
+  const kids = new Map();
+  const roots = [];
+  for (const sp of spans) {
+    if (sp.parent_id && byId.has(sp.parent_id) && sp.parent_id !== sp.span_id) {
+      if (!kids.has(sp.parent_id)) kids.set(sp.parent_id, []);
+      kids.get(sp.parent_id).push(sp);
+    } else roots.push(sp);
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = (sp, depth) => {
+    if (seen.has(sp.span_id)) return;
+    seen.add(sp.span_id);
+    out.push({ sp, depth, parent: byId.get(sp.parent_id) });
+    for (const k of (kids.get(sp.span_id) || []).sort((a, b) => a.start - b.start)) walk(k, depth + 1);
+  };
+  roots.sort((a, b) => a.start - b.start).forEach((r) => walk(r, 0));
+  return out;
+}
+
+function traceView(id, main, toolbar) {
+  document.title = 'Trace · underdog';
+  const open = new Set(); // expanded span ids
+  let spans = null;
+  let logs = [];
+  let metricHosts = new Set();
+  api('/api/v1/hosts').then((r) => { metricHosts = new Set(r.map((x) => x.name)); if (spans) draw(); }).catch(() => {});
+  toolbar.append(h('a', { class: 'crumb', href: tracesHash }, '← Requests'));
+
+  const head = h('div', { class: 'card host-head trace-head' });
+  const wf = h('section', { class: 'card wf' });
+  const logCard = h('section', { class: 'card trace-logs', hidden: true });
+  main.append(head, wf, logCard);
+
+  function draw() {
+    const rows = layoutTrace(spans);
+    const t0 = Math.min(...spans.map((sp) => sp.start));
+    const t1 = Math.max(...spans.map((sp) => sp.start + sp.duration));
+    const total = Math.max(1, t1 - t0);
+    const root = rows[0].sp;
+    const services = [...new Set(rows.map((r) => r.sp.service))];
+    const color = (svc) => {
+      const i = services.indexOf(svc);
+      return i < SVC_COLORS ? `var(--s${i + 1})` : 'var(--lv-rest)';
+    };
+    const failed = spans.filter((sp) => sp.error).length;
+    document.title = `${root.name} · Trace · underdog`;
+    fill(head,
+      h('div', { class: 'grow' },
+        h('h1', null, root.name),
+        h('div', { class: 'meta' },
+          h('span', null, root.service),
+          h('span', null, longFmt.format(new Date(t0 / 1000))),
+          h('span', null, fmtUs(total)),
+          h('span', null, `${spans.length} span${spans.length === 1 ? '' : 's'}`),
+          failed ? status('firing', `${failed} failed`) : status('up', 'No errors'))),
+      h('span', { class: 'chips svc-legend' }, services.map((svc) => h('span', { class: 'chip' },
+        h('i', { class: 'dot', style: `background:${color(svc)}` }), svc))));
+
+    // Logs written during a span show as ticks on its bar.
+    const logsBySpan = new Map();
+    for (const l of logs) {
+      const sid = l.attrs?.span_id;
+      if (!sid) continue;
+      if (!logsBySpan.has(sid)) logsBySpan.set(sid, []);
+      logsBySpan.get(sid).push(l);
+    }
+    const step = niceStep(total, 5);
+    const ticks = [];
+    for (let v = 0; v <= total + 1; v += step) ticks.push(v);
+    const pos = (us) => ((us - t0) / total) * 100;
+    fill(wf,
+      h('div', { class: 'wf-axis', 'aria-hidden': 'true' }, h('span', { class: 'wf-axis-label' }, 'Span'), h('span', { class: 'wf-axis-dur' }, 'Duration'),
+        h('div', { class: 'wf-scale' }, ticks.map((v) => h('span', { style: `left:${(v / total) * 100}%` }, fmtUs(v))))),
+      h('div', { role: 'list' }, rows.map(({ sp, depth, parent }) => {
+        const isOpen = open.has(sp.span_id);
+        const toggle = () => { if (open.has(sp.span_id)) open.delete(sp.span_id); else open.add(sp.span_id); draw(); };
+        const left = pos(sp.start), width = Math.max((sp.duration / total) * 100, 0.2);
+        const marks = (logsBySpan.get(sp.span_id) || []).map((l) => h('i', {
+          class: 'wf-log lv-' + (l.level || 'other'), style: `left:${pos(l.ts * 1000).toFixed(2)}%`, title: l.message.split('\n')[0].slice(0, 200),
+        }));
+        const crosses = !parent || parent.service !== sp.service;
+        return h('div', { class: 'wf-item' + (sp.error ? ' lv-error' : '') + (isOpen ? ' open' : ''), role: 'listitem', id: 'span-' + sp.span_id },
+          h('div', { class: 'wf-row', onclick: toggle },
+            h('button', { class: 'wf-label', type: 'button', 'aria-expanded': String(isOpen), style: `padding-left:${8 + depth * 14}px`, onclick: (e) => { e.stopPropagation(); toggle(); } },
+              sp.error ? h('span', { class: 'status firing' }, icon('firing')) : null,
+              h('span', { class: 'wf-name' }, sp.name),
+              crosses ? h('span', { class: 'wf-svc' }, h('i', { class: 'dot', style: `background:${color(sp.service)}` }), sp.service) : null),
+            h('span', { class: 'wf-dur num' }, fmtUs(sp.duration)),
+            h('div', { class: 'wf-track' },
+              h('span', { class: 'wf-bar', style: `left:${left.toFixed(2)}%;width:${width.toFixed(2)}%;background:${color(sp.service)}` }),
+              marks)),
+          isOpen ? spanDetail(sp, t0) : null);
+      })));
+
+    if (!logs.length) { logCard.hidden = true; return; }
+    logCard.hidden = false;
+    const range = { from: Math.floor(t0 / 1e6) - 60, to: Math.ceil(t1 / 1e6) + 60 };
+    fill(logCard,
+      h('div', { class: 'card-head' }, h('div', null, h('h3', null, 'Logs from this trace'),
+        h('div', { class: 'sub' }, `${countFmt.format(logs.length)} line${logs.length === 1 ? '' : 's'} with this trace ID`)),
+        h('a', { class: 'btn', href: '#/logs?' + q({ q: 'trace_id:' + id, ...range }) }, 'Open in Logs')),
+      h('div', { class: 'tlogs' }, logs.slice().reverse().map((l) => h('button', {
+        class: 'tlog lv-' + (l.level || 'other'), type: 'button', title: l.attrs?.span_id ? 'Show the span that wrote this' : null,
+        onclick: () => {
+          const sid = l.attrs?.span_id;
+          if (!sid || !spans.some((sp) => sp.span_id === sid)) return;
+          open.add(sid);
+          draw();
+          document.getElementById('span-' + sid)?.scrollIntoView({ block: 'center' });
+        },
+      },
+      h('span', { class: 'lt num' }, '+' + fmtUs(Math.max(0, l.ts * 1000 - t0))),
+      h('span', { class: 'll' }, l.level || ''),
+      h('span', { class: 'ls' }, shortSource(l.source)),
+      h('span', { class: 'lm' }, l.message.split('\n')[0])))));
+  }
+
+  function spanDetail(sp, t0) {
+    const kv = (k, v) => h('div', null, h('dt', null, k), h('dd', null, v));
+    const attrs = Object.entries(sp.attrs || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    const at = Math.floor(sp.start / 1e6);
+    const around = { from: at - 60, to: Math.ceil((sp.start + sp.duration) / 1e6) + 60 };
+    const copyBtn = h('button', {
+      class: 'btn', type: 'button',
+      onclick: async () => {
+        try { await navigator.clipboard.writeText(sp.span_id); copyBtn.textContent = 'Copied'; } catch { copyBtn.textContent = 'Can’t copy here'; }
+        setTimeout(() => { copyBtn.textContent = 'Copy span ID'; }, 1500);
+      },
+    }, 'Copy span ID');
+    const quote = (v) => (/[\s"]/.test(v) ? `"${v.replace(/"/g, '')}"` : v);
+    return h('div', { class: 'logdetail' },
+      sp.status ? h('pre', { class: 'msg' }, sp.status) : null,
+      h('dl', { class: 'meta' },
+        kv('Service', sp.service),
+        kv('Kind', sp.kind),
+        kv('Started', `+${fmtUs(sp.start - t0)} · ${longFmt.format(new Date(sp.start / 1000))}`),
+        kv('Duration', fmtUs(sp.duration)),
+        sp.host ? kv('Host', metricHosts.has(sp.host) ? h('a', { href: '#/host/' + encodeURIComponent(sp.host) + '?at=' + at }, sp.host) : sp.host) : null,
+        kv('Status', sp.error ? status('firing', 'Error') : 'OK'),
+        kv('Span ID', h('span', { class: 'mono' }, sp.span_id))),
+      attrs.length ? h('div', { class: 'fields-title' }, 'Attributes') : null,
+      attrs.length ? h('dl', { class: 'meta fields' }, attrs.map(([k, v]) => kv(k, h('span', { class: 'fv' }, v)))) : null,
+      sp.events?.length ? h('div', { class: 'fields-title' }, 'Events') : null,
+      sp.events?.length ? h('dl', { class: 'meta fields' }, sp.events.map((e) => kv('+' + fmtUs(Math.max(0, e.time - t0)),
+        h('span', { class: 'fv' }, h('b', null, e.name),
+          Object.entries(e.attrs || {}).filter(([k]) => k !== 'exception.stacktrace').map(([k, v]) => h('span', { class: 'kv' }, h('span', { class: 'k' }, k + '='), v)),
+          e.attrs?.['exception.stacktrace'] ? h('pre', { class: 'msg' }, e.attrs['exception.stacktrace']) : null)))) : null,
+      h('div', { class: 'actions' },
+        h('a', { class: 'btn', href: '#/logs?' + q({ q: 'span_id:' + sp.span_id, ...around }) }, 'Logs from this span'),
+        sp.host && metricHosts.has(sp.host) ? h('a', { class: 'btn', href: `#/host/${encodeURIComponent(sp.host)}?at=${at}` }, 'Host metrics at this time') : null,
+        h('a', { class: 'btn', href: '#/traces?' + q({ q: `service:${quote(sp.service)} name:${quote(sp.name)}` }) }, 'Requests like this'),
+        copyBtn));
+  }
+
+  return {
+    nav: 'traces',
+    async refresh() {
+      // A finished trace doesn't change; a young one may still be arriving.
+      if (spans && Date.now() - Math.max(...spans.map((sp) => sp.start / 1000)) > 120000) return;
+      let res;
+      try {
+        res = await api('/api/v1/traces/' + encodeURIComponent(id));
+      } catch (err) {
+        if (err instanceof HTTPError && (err.status === 404 || err.status === 400)) {
+          fill(wf, h('div', { class: 'empty-state' }, h('h2', null, 'No spans for this trace'),
+            h('p', null, err.status === 400 ? 'This isn’t a trace ID.' : 'It may be older than the retention, or the app doesn’t send traces yet.'),
+            h('a', { class: 'btn', href: tracesHash }, 'Back to requests')));
+          return;
+        }
+        throw err;
+      }
+      if (spans && res.spans.length === spans.length) return;
+      spans = res.spans;
+      const t0 = Math.min(...spans.map((sp) => sp.start)), t1 = Math.max(...spans.map((sp) => sp.start + sp.duration));
+      try {
+        const lr = await api('/api/v1/logs?' + q({ q: 'trace_id:' + id, from: Math.floor(t0 / 1e6) - 300, to: Math.ceil(t1 / 1e6) + 300, limit: 500 }));
+        logs = lr.lines;
+      } catch { logs = []; }
+      draw();
+    },
+  };
+}
 
 function initTheme() {
   const btn = document.getElementById('theme');

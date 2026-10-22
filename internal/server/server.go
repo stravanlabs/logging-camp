@@ -18,7 +18,9 @@ import (
 
 	"github.com/scottzirkel/underdog/internal/logstore"
 	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/scottzirkel/underdog/internal/otlp"
 	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/scottzirkel/underdog/internal/tracestore"
 )
 
 const maxIngestBytes = 16 << 20
@@ -27,19 +29,23 @@ type Server struct {
 	cfg     Config
 	store   *store.Store
 	logs    *logstore.Store
+	traces  *tracestore.Store
 	alerter *Alerter
+	metrics *otlp.MetricConverter
 	log     *slog.Logger
 	web     fs.FS
 	version string
 	now     func() time.Time
 }
 
-func New(cfg Config, st *store.Store, logs *logstore.Store, web fs.FS, version string, log *slog.Logger) *Server {
+func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.Store, web fs.FS, version string, log *slog.Logger) *Server {
 	return &Server{
 		cfg:     cfg,
 		store:   st,
 		logs:    logs,
+		traces:  traces,
 		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, logs, log),
+		metrics: otlp.NewMetricConverter(),
 		log:     log,
 		web:     web,
 		version: version,
@@ -64,6 +70,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 	s.log.Info("underdog server listening", "addr", s.cfg.Listen, "db", s.cfg.DB, "retention", s.cfg.Retention,
 		"logs", s.cfg.LogsDir(), "log_retention", s.cfg.Logs.Retention, "log_redact", s.cfg.Logs.Redact != "off",
+		"traces", s.cfg.TracesDir(), "trace_retention", s.cfg.Traces.Retention,
 		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Username != "")
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -89,6 +96,12 @@ func (s *Server) pruneLoop(ctx context.Context) {
 			s.log.Error("prune logs", "err", err)
 		} else if len(removed) > 0 {
 			s.log.Info("deleted old log files", "files", removed)
+		}
+		removed, err = s.traces.Prune(s.now(), s.cfg.Traces.MaxBytes)
+		if err != nil {
+			s.log.Error("prune traces", "err", err)
+		} else if len(removed) > 0 {
+			s.log.Info("deleted old trace files", "files", removed)
 		}
 	}
 	prunePoints()
@@ -116,6 +129,10 @@ func (s *Server) Handler() http.Handler {
 	// OpenTelemetry SDKs append /v1/logs to the endpoint they're given.
 	mux.Handle("POST /v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
 	mux.Handle("POST /otlp/v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
+	mux.Handle("POST /v1/metrics", s.requireKey(http.HandlerFunc(s.handleOTLPMetrics)))
+	mux.Handle("POST /otlp/v1/metrics", s.requireKey(http.HandlerFunc(s.handleOTLPMetrics)))
+	mux.Handle("POST /v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
+	mux.Handle("POST /otlp/v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
 
 	read := http.NewServeMux()
 	read.HandleFunc("GET /api/v1/hosts", s.handleHosts)
@@ -132,6 +149,9 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/logs/patterns", s.handleLogPatterns)
 	read.HandleFunc("GET /api/v1/logs/values", s.handleLogValues)
 	read.HandleFunc("GET /api/v1/searches", s.handleSearches)
+	read.HandleFunc("GET /api/v1/traces", s.handleTraces)
+	read.HandleFunc("GET /api/v1/traces/{id}", s.handleTrace)
+	read.HandleFunc("GET /api/v1/services", s.handleServices)
 	read.HandleFunc("POST /api/v1/searches", s.handleSaveSearch)
 	read.HandleFunc("PUT /api/v1/searches/{id}", s.handleSaveSearch)
 	read.HandleFunc("DELETE /api/v1/searches/{id}", s.handleDeleteSearch)

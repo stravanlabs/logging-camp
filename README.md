@@ -1,13 +1,17 @@
 # underdog
 
-Self-hosted server monitoring that fits in one binary. You get host metrics, log search, dashboards and Slack alerts, with no sales calls.
+Self-hosted monitoring that fits in one binary. You get host metrics, log search, traces, dashboards and Slack alerts, with no sales calls and nothing to set up.
 
 - **Agent.** Reads CPU, memory, swap, load, disk space, disk I/O and network from `/proc` every 10 seconds. It buffers points while the server is unreachable. It also ships log files, the systemd journal and Kubernetes pod logs.
-- **Server.** Stores points in one SQLite file and logs in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
-- **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, and an alerts page. Light and dark themes are included.
+- **Server.** Stores points in one SQLite file, and logs and traces in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
+- **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, and an alerts page. Light and dark themes are included.
 - **Structured logs.** JSON, logfmt, Laravel and access-log lines are split into fields you can search, such as `status:>=500` or `path:/api/*`. No parsing rules to write.
+- **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
+- **Search that helps.** The search box suggests fields and their common values as you type. Searches can be saved and shared.
+- **Alerts on log searches.** Any search can page you in Slack when it matches too many lines, or too few.
+- **Everything linked.** A host's page shows its logs and marks errors on its charts. Clicking a chart opens the logs from that moment. A log line links to its host's metrics and to its trace.
 - **Secrets masked.** Passwords, tokens, card numbers and the like are masked on the host, before they leave it.
-- **OpenTelemetry logs.** Apps that already export logs over OTLP can send them straight to the server.
+- **OpenTelemetry.** Apps that export logs, metrics or traces over OTLP can send them straight to the server. Counters arrive as rates and histograms as percentiles, ready to chart.
 - **Custom metrics.** Anything that can send an HTTP POST can push its own numbers, for example request rates or queue depth.
 
 ## Quick start
@@ -37,9 +41,11 @@ Copy `underdog.example.yaml` to `underdog.yaml`, then run `underdog server --con
 - `api_keys` lists the keys agents may use. `UNDERDOG_API_KEY` is also accepted. The server refuses to start without a key.
 - `retention` sets how long points are kept. The default is 7 days. Hosts that stay silent longer than this are forgotten.
 - `logs.retention` sets how long log lines are kept. It defaults to `retention`. `logs.max_size`, such as `20GB`, caps disk use by deleting the oldest days first.
-- `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets).
+- `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
+- `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
 - `ui.username` and `ui.password` turn on basic auth for the dashboard. API keys also work on the read API.
 - `alerts.slack_webhook` and `alerts.rules` control alerting. A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
+- A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
 
 `${VAR}` in the config file is filled from the environment, so secrets can stay out of the file.
 
@@ -97,7 +103,22 @@ The Logs page searches every line from every host. It shows a volume chart split
 - **Fields.** Each line shows its key fields next to the message. Expanding a line lists all of them, each with Filter and Exclude buttons, plus the lines around it from the same file. Copy as JSON copies the whole line.
 - **Calm live tail.** New lines wait while you read: when a line is open, the mouse is over the list, text is selected or you've scrolled down. A button shows how many are waiting.
 - **Search bar stays put.** It stays pinned at the top as you scroll. On a phone, host, source and levels fold behind a Filters button.
+- **Suggestions.** The search box suggests field names as you type, then the most common values of that field among the lines you're looking at. With the box empty, it lists saved and recent searches.
+- **Saved searches.** The star saves the search, filters and view under a name everyone can see. A saved search can also alert: tick the box and say how many lines in how long should page you.
 - **Help.** The `?` button lists search examples and every field found in your logs.
+
+### Patterns
+
+The Patterns view groups lines that differ only in numbers, IDs, times, addresses and quoted values. `user 42 logged in from 10.0.0.7` and `user 7 logged in from 10.0.0.9` both become `user <num> logged in from <ip>`. Access-log lines group by method, path and status class, such as `"GET /api/offers/<num>" 2xx`.
+
+Each pattern shows how many lines it covers, how many are errors, a trend across the range, and its newest line. A pattern is marked **new** when none of its lines came before the range, so a fresh kind of error stands out. Click a pattern to see its lines, or hide it to see what's left. In the search box, `pattern:<id>` and `-pattern:<id>` do the same.
+
+### Logs and metrics together
+
+- A host's page has a Logs panel with its log volume and its most common problems.
+- Error and warning lines show as marks along the bottom of every chart on that page.
+- Clicking a chart opens the logs from that moment.
+- An open log line links to its host's metrics at that time, and to its trace when it has a `trace_id`.
 
 ### Searching
 
@@ -115,6 +136,7 @@ Words match as prefixes, so `time` finds `timeout`. Fields work too:
 | `user_id:*` | a field is present |
 | `-path:/health*` | a field does not match |
 | `level:error,warn host:web-* source:*nginx*` | level, host and source, typed in the box |
+| `pattern:1a2b3c4d` | the line has this pattern; see [Patterns](#patterns) |
 
 A tag such as `env:prod` works the same way. `key:value` only counts as a field when some line has that field. Otherwise it is searched as text, so `localhost:8080` still works.
 
@@ -171,17 +193,50 @@ curl -X POST https://underdog.internal/api/v1/logs \
 
 ### OpenTelemetry
 
-Point an app's OTLP log exporter at the server. OpenTelemetry SDKs read these standard variables:
+OpenTelemetry SDKs can send logs, metrics and traces straight to the server. They read these standard variables, and add `/v1/logs`, `/v1/metrics` and `/v1/traces` themselves:
 
 ```sh
-OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://underdog.internal/v1/logs
-OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_LOGS_HEADERS="Authorization=Bearer%20<your API key>"
+OTEL_EXPORTER_OTLP_ENDPOINT=https://underdog.internal
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"
 ```
 
-Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. From an OpenTelemetry Collector or Grafana Alloy, add an `otlphttp` exporter with the server's URL and the same header, and route only logs to it.
+Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. From an OpenTelemetry Collector or Grafana Alloy, add an `otlphttp` exporter with the server's URL and the same header. The paths also work under `/otlp`, such as `/otlp/v1/logs`.
 
-The host comes from `host.name` or the Kubernetes node name, and is `otlp` when neither is set. The source is `service.name`. The service, its version, its environment and the Kubernetes namespace, pod and container become tags. Record attributes, trace IDs and span IDs are kept as attributes.
+For logs, the host comes from `host.name` or the Kubernetes node name, and is `otlp` when neither is set. The source is `service.name`. The service, its version, its environment and the Kubernetes namespace, pod and container become tags. Record attributes, trace IDs and span IDs are kept as attributes.
+
+Metrics are turned into what you'd want to chart:
+
+| OpenTelemetry metric | Stored as |
+|---|---|
+| Gauge, or a sum that can go down | its value |
+| Counter (a sum that only goes up) | a per-second rate, named `<name>_per_s` |
+| Histogram | `<name>.count_per_s`, `.avg`, `.p50`, `.p95` and `.p99` for each interval |
+| Summary | its quantiles, plus `.count_per_s` and `.avg` |
+
+Durations in `s`, `ms`, `us` or `ns` become seconds with a `_seconds` suffix, sizes in `By` become `_bytes`, and a `utilization` in `1` becomes `_pct`. So `http.server.request.duration` gives `http.server.request.duration.p95_seconds`, which charts as a duration and can drive an alert. Point attributes become tags, along with the resource's service, environment and namespace. Percentiles come from the histogram's buckets, narrowed by the smallest and largest values the SDK reports.
+
+## Traces
+
+The Traces page lists services and the requests they handled. Send traces over [OpenTelemetry](#opentelemetry).
+
+- **Services.** Each service shows its requests, error rate and p50, p95 and p99 durations, with a trend. Expanding a service breaks it down by operation, such as `POST /checkout`.
+- **Requests.** The newest or slowest requests, each listed once by where it entered your system. Each row shows its duration, its HTTP status, and how many spans and services it touched.
+- **Waterfall.** A trace shows every span on one timeline, colored by service. Open a span to see its attributes, its events and any exception with its stack trace.
+- **Logs in place.** Log lines that carry the trace ID show below the waterfall, and as ticks on the span that wrote them. Clicking a line opens its span.
+
+The search box works like the logs one:
+
+| Search | Finds requests where |
+|---|---|
+| `status:error` | the request failed; `status:ok` for the rest |
+| `duration:>500ms` | it took longer than this; `>=`, `<` and `<=` work too |
+| `service:checkout name:"POST /checkout"` | the service or operation matches; `*` matches anything |
+| `http.route:/api/*` | an attribute matches |
+| `http.response.status_code:>=500` | an attribute compares as a number |
+| `user.id:*` | an attribute is present |
+| `-name:"GET /health"` | leave these out |
+| `timeout` | the name, the error or an attribute contains this text |
 
 ## API
 
@@ -200,6 +255,15 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/logs/histogram` | Line counts per time bucket and level. Takes the same filters, and an optional `step` in seconds. |
 | `GET /api/v1/logs/context` | The lines around one line from the same source. Takes `id` and `n`. |
 | `GET /api/v1/logs/facets` | Hosts and sources with recent logs, and how much disk logs use. |
+| `GET /api/v1/logs/patterns` | Matching lines grouped by pattern, most common first, with trends. Takes the log filters and `limit`. |
+| `GET /api/v1/logs/values` | The most common values of one field or tag. Takes `key`, the log filters and `limit`. |
+| `GET /api/v1/searches` | Saved searches. |
+| `POST /api/v1/searches`, `PUT /api/v1/searches/{id}` | Saves a search: `name`, `q`, optional `host`, `source`, `level`, `view` and `alert` (`op`, `threshold`, `window`). Needs `Content-Type: application/json`. |
+| `DELETE /api/v1/searches/{id}` | Deletes a saved search. |
+| `GET /api/v1/services` | Each service's requests, errors, percentiles and trend. Takes `q` (trace search), `range` or `from`/`to`, and `buckets`. |
+| `GET /api/v1/traces` | Matching requests. Takes `q`, `range` or `from`/`to`, `sort=slowest` and `limit` (at most 500). |
+| `GET /api/v1/traces/{id}` | Every span in one trace. |
+| `POST /v1/logs`, `/v1/metrics`, `/v1/traces` | OpenTelemetry exports, with an API key. |
 | `GET /healthz` | Liveness, with no auth. |
 
 ## Metrics the agent collects
@@ -234,16 +298,17 @@ The code is laid out like this:
 
 - `internal/agent` holds the collectors, the log tailers and the send loops.
 - `internal/store` holds the metric storage and queries.
-- `internal/logstore` holds the log storage and full-text search.
+- `internal/logstore` holds the log storage, full-text search and patterns.
+- `internal/tracestore` holds span storage, trace search and service stats.
 - `internal/logparse` cleans log lines, reads their level, time and fields, and masks secrets.
-- `internal/otlp` decodes OpenTelemetry log exports.
+- `internal/otlp` decodes OpenTelemetry log, metric and trace exports.
 - `internal/server` holds the HTTP API, config and alerting.
 - `web/` holds the dashboard: plain JS and CSS with no build step, embedded into the binary.
 
 ## Not built yet
 
-- Tracing, and metrics over OTLP.
-- Alert rules on log searches, such as "any line matching `OutOfMemory`".
+- OTLP over gRPC.
+- Alerts on trace stats, such as a service's error rate.
 - Reading the journal from inside the container image, which has no `journalctl`.
 - Downsampled rollups, so retention can stretch to months.
 - More notification targets besides Slack.

@@ -130,3 +130,31 @@ func ValidName(n string) bool {
 	}
 	return true
 }
+
+// Span is one timed operation in a trace, such as a request a service
+// handled or a database query it made. IDs are lowercase hex.
+type Span struct {
+	TraceID  string `json:"trace_id"`
+	SpanID   string `json:"span_id"`
+	ParentID string `json:"parent_id,omitempty"`
+	Service  string `json:"service"`
+	Host     string `json:"host,omitempty"`
+	Name     string `json:"name"`
+	// Kind is server, client, producer, consumer or internal.
+	Kind     string `json:"kind"`
+	Start    int64  `json:"start"`    // unix microseconds
+	Duration int64  `json:"duration"` // microseconds
+	Error    bool   `json:"error,omitempty"`
+	Status   string `json:"status,omitempty"` // the error's message
+	// Attrs hold the span's and its resource's attributes, flattened.
+	Attrs  map[string]string `json:"attrs,omitempty"`
+	Events []SpanEvent       `json:"events,omitempty"`
+}
+
+// SpanEvent is something that happened during a span, such as an
+// exception.
+type SpanEvent struct {
+	Time  int64             `json:"time"` // unix microseconds
+	Name  string            `json:"name"`
+	Attrs map[string]string `json:"attrs,omitempty"`
+}
