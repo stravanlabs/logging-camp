@@ -4,11 +4,12 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 
 - **Agent.** Reads CPU, memory, swap, load, disk space, disk I/O and network from `/proc` every 10 seconds. It buffers points while the server is unreachable. It also ships log files, the systemd journal and Kubernetes pod logs.
 - **Server.** Stores points in one SQLite file, and logs and traces in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
-- **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, and an alerts page. Light and dark themes are included.
+- **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, an Uptime page, and an alerts page. Light and dark themes are included.
 - **Structured logs.** JSON, logfmt, Laravel and access-log lines are split into fields you can search, such as `status:>=500` or `path:/api/*`. No parsing rules to write.
 - **Charts from logs.** Any number in your logs can be charted, such as p95 of `duration_ms` split by route, so apps get latency charts without adding metrics.
 - **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
 - **Search that helps.** The search box suggests fields and their common values as you type. Searches can be saved and shared.
+- **Uptime checks.** The server checks URLs and TCP ports on a schedule. It alerts when one fails twice in a row, or when an HTTPS certificate is about to end.
 - **Alerts on log searches.** Any search can page you in Slack when it matches too many lines, or too few.
 - **Deploys on every chart.** A deploy script can mark a deploy with one curl. Host restarts and new app versions are marked on their own, so a spike can be read against what changed just before it.
 - **Everything linked.** A host's page shows its logs and marks errors on its charts. Clicking a chart opens the logs from that moment. A log line links to its host's metrics and to its trace.
@@ -264,6 +265,24 @@ The search box works like the logs one:
 | `-name:"GET /health"` | leave these out |
 | `timeout` | the name, the error or an attribute contains this text |
 
+## Uptime checks
+
+The Uptime page lists each check with its status, one bar per stretch of time, the share of runs that passed, and the average response time. A chart below compares response times, with deploys marked.
+
+Add a check from the page, or with the API. A check needs a name and a URL:
+
+- **`https://` and `http://`.** The server sends a GET. Any status below 400 passes, unless you set the exact status to expect. You can also require some text in the response.
+- **`tcp://host:port`.** The check passes when a connection opens, such as `tcp://db-1:5432`.
+
+Checks run from the server every 30 seconds to 15 minutes, and time out after 10 seconds. Two failures in a row fire the built-in **Check failing** alert. An HTTPS certificate that ends within 14 days fires **Certificate expiring**. Results are kept as long as metrics.
+
+```sh
+curl -X POST https://underdog.internal/api/v1/checks \
+  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Shop","url":"https://shop.example/health","every":60,"contains":"ok"}'
+```
+
 ## Alerts
 
 The Alerts page lists what is firing, every rule, and what fired in the last 7 days.
@@ -280,7 +299,7 @@ A webhook gets a body like this:
  "url": "https://underdog.internal/#/host/web-1", "text": ":rotating_light: *High CPU* is firing on web-1: …"}
 ```
 
-`status` is `firing`, `resolved` or `test`. A log alert has `query` in place of `metric`. `text` is a ready-made chat message, so chat apps that accept Slack-style webhooks can show it as is.
+`status` is `firing`, `resolved` or `test`. A log alert has `query` in place of `metric`. An uptime check alert has `target`, the URL checked, and `error`, with the check's name in `host`. `text` is a ready-made chat message, so chat apps that accept Slack-style webhooks can show it as is.
 
 ## API
 
@@ -312,6 +331,9 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/events` | Deploys, restarts and notes, oldest first. Takes `range` or `from`/`to`, and `host` for the events on that host's charts. |
 | `POST /api/v1/events` | Adds an event, with an API key: `title`, optional `kind`, `ts`, `host`, `service` and `tags`. Needs `Content-Type: application/json`. |
 | `DELETE /api/v1/events/{id}` | Deletes an event sent by mistake. |
+| `GET /api/v1/checks` | Uptime checks with their newest run, uptime, average response time and 60 bars of history. Takes `range` (default `24h`). |
+| `POST /api/v1/checks`, `PUT /api/v1/checks/{id}` | Saves a check: `name`, `url`, `every` in seconds (default 60), and optional `expect` (an HTTP status) and `contains`. Needs `Content-Type: application/json`. |
+| `DELETE /api/v1/checks/{id}` | Deletes a check and its results. |
 | `GET /api/v1/services` | Each service's requests, errors, percentiles and trend. Takes `q` (trace search), `range` or `from`/`to`, and `buckets`. |
 | `GET /api/v1/traces` | Matching requests. Takes `q`, `range` or `from`/`to`, `sort=slowest` and `limit` (at most 500). |
 | `GET /api/v1/traces/{id}` | Every span in one trace. |

@@ -339,6 +339,49 @@ table.rules { width: 100%; border-collapse: collapse; }
 .muted-chip svg, .list li > svg { width: 13px; height: 13px; flex: none; color: var(--muted); }
 .mute-cell { text-align: right; white-space: nowrap; }
 .list .row-end { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+
+/* Uptime */
+.toolbar .grow { flex: 1; }
+.uptime-chart { margin-top: 16px; }
+.list li.check {
+  display: grid; gap: 8px 20px; align-items: center;
+  grid-template-columns: 84px minmax(160px, 1fr) minmax(160px, 300px) 64px 72px auto;
+  grid-template-areas: "state name strip up avg edit" ". note note note note note";
+}
+.check-state { grid-area: state; }
+.check-name { grid-area: name; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.check-name .mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check-up { grid-area: up; } .check-avg { grid-area: avg; } .check-edit { grid-area: edit; }
+.check-note { grid-area: note; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 12.5px; }
+.check-num { display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; }
+.check-num span { font-size: 11.5px; color: var(--muted); }
+.strip { grid-area: strip; display: flex; gap: 2px; height: 22px; }
+.strip i { flex: 1; min-width: 1px; border-radius: 2px; background: var(--surface-2); }
+.strip i.up { background: var(--good); }
+.strip i.down { background: var(--critical); }
+.strip i.mixed { background: var(--warning); }
+.warn-chip { border-color: var(--warning); color: var(--ink); }
+.check-form { padding: 16px; margin-bottom: 16px; }
+.check-form h3 { margin: 0 0 12px; font-size: 15px; }
+.check-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.check-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.check-fields .wide { grid-column: span 2; }
+.check-fields input, .check-fields select {
+  height: 32px; padding: 0 10px; min-width: 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--ink); font-size: 13.5px;
+}
+.check-fields input:focus, .check-fields select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.check-form .hint { font-size: 12.5px; margin: 12px 0 0; }
+.check-form .form-error:empty { display: none; }
+.form-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+.form-actions .grow { flex: 1; }
+@media (max-width: 720px) {
+  .list li.check {
+    grid-template-columns: 1fr auto auto;
+    grid-template-areas: "name name edit" "state up avg" "strip strip strip" "note note note";
+  }
+  .check-fields .wide { grid-column: auto; }
+}
 .alert-dests { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
 .alert-dests p { font-size: 12.5px; margin: 0; flex: 1 1 320px; }
 .alert-dests [role=status] { flex-basis: 100%; }
@@ -662,8 +705,9 @@ table.services { min-width: 760px; }
 }
 @media (max-width: 480px) {
   .top { gap: 6px; padding: 0 10px; }
-  .nav { gap: 0; }
-  .nav a { padding: 6px; }
+  .nav { gap: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .nav a { padding: 6px; flex: none; }
+  .top > .brand, .top > .live, .top > .icon-btn { flex: none; }
   .live .pulse { display: none; }
 }
 @media (max-width: 420px) {

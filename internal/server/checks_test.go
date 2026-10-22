@@ -1,0 +1,186 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/scottzirkel/underdog/internal/store"
+)
+
+func TestUptimeChecks(t *testing.T) {
+	var failing atomic.Bool
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.Load() {
+			http.Error(w, "oops", http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte("all systems go"))
+	}))
+	defer site.Close()
+	db, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	go func() {
+		for {
+			c, err := db.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	srv, st := newTestServer(t, Config{})
+	h := srv.Handler()
+	for _, body := range []string{
+		`{"name":"Shop","url":"` + site.URL + `/health","every":30,"contains":"systems go"}`,
+		`{"name":"DB","url":"tcp://` + db.Addr().String() + `"}`,
+	} {
+		if rec := do(t, h, "POST", "/api/v1/checks", strings.NewReader(body), jsonHdr); rec.Code != 201 {
+			t.Fatalf("add %s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for _, bad := range []string{
+		`{"name":"x","url":"example.com"}`,
+		`{"name":"x","url":"tcp://db"}`,
+		`{"name":"x","url":"tcp://db:5432","expect":200}`,
+		`{"name":"x","url":"https://example.com","every":5}`,
+		`{"name":"Shop","url":"https://example.com"}`,
+	} {
+		if rec := do(t, h, "POST", "/api/v1/checks", strings.NewReader(bad), jsonHdr); rec.Code != 400 {
+			t.Errorf("%s = %d %s", bad, rec.Code, rec.Body)
+		}
+	}
+
+	var sent []string
+	a := srv.alerter
+	a.notify = func(n Notice) { sent = append(sent, n.Text) }
+	ctx := context.Background()
+	slots := make(chan struct{}, 4)
+	t0 := srv.now()
+	// runAt runs the checks due at a time, and waits for them.
+	runAt := func(c *Checker, sec int) {
+		t.Helper()
+		at := t0.Add(time.Duration(sec) * time.Second)
+		c.now = func() time.Time { return at }
+		c.tick(ctx, slots)
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			c.mu.Lock()
+			busy := false
+			for _, s := range c.state {
+				busy = busy || s.running
+			}
+			c.mu.Unlock()
+			if !busy {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("checks still running")
+			}
+		}
+		a.Eval(at)
+	}
+
+	runAt(srv.checker, 0)
+	failing.Store(true)
+	runAt(srv.checker, 30) // one failure is not enough
+	if len(sent) != 0 {
+		t.Fatalf("fired after one failure: %q", sent)
+	}
+	runAt(srv.checker, 45) // not due yet
+	runAt(srv.checker, 60)
+	if len(sent) != 1 || !strings.Contains(sent[0], "*Check failing* on Shop: got 500 Internal Server Error, 2 failures in a row ("+site.URL+"/health)") {
+		t.Fatalf("sent = %q", sent)
+	}
+
+	var list struct {
+		Step   int64
+		Checks []checkRow
+	}
+	srv.now = func() time.Time { return t0.Add(61 * time.Second) }
+	json.Unmarshal(do(t, h, "GET", "/api/v1/checks?range=1h", nil, nil).Body.Bytes(), &list)
+	if list.Step != 60 || len(list.Checks) != 2 || list.Checks[0].Name != "DB" {
+		t.Fatalf("checks = %+v", list)
+	}
+	dbRow, shop := list.Checks[0], list.Checks[1]
+	if *dbRow.Uptime != 100 || dbRow.Every != 60 || !dbRow.Last.OK {
+		t.Errorf("db = %+v", dbRow)
+	}
+	if u := *shop.Uptime; u < 33 || u > 34 || shop.Last.OK || shop.Last.Code != 500 || len(shop.Buckets) != checkBuckets {
+		t.Errorf("shop = %+v, last %+v", shop, shop.Last)
+	}
+
+	// After a restart the alert holds until the check runs again. The
+	// failures before the restart still count, so one more failure keeps it
+	// firing, and a pass resolves it.
+	srv.checker = NewChecker(st, quiet)
+	a = NewAlerter(AlertConfig{HostDownAfter: time.Hour}, "", st, nil, quiet)
+	a.notify = func(n Notice) { sent = append(sent, n.Text) }
+	a.checks = srv.checker.Statuses
+	a.Eval(t0.Add(70 * time.Second))
+	runAt(srv.checker, 90)
+	if act := a.Active(); len(act) != 1 || act[0].Rule != checkFailingRule || len(sent) != 1 {
+		t.Fatalf("after restart: %+v, sent %q", act, sent)
+	}
+	failing.Store(false)
+	runAt(srv.checker, 120)
+	if len(a.Active()) != 0 || len(sent) != 2 || !strings.Contains(sent[1], "*Check failing* resolved on Shop") {
+		t.Errorf("after recovery: %+v, sent %q", a.Active(), sent)
+	}
+
+	// A certificate close to its end fires its own alert.
+	now := t0.Unix()
+	a.checks = func() ([]CheckStatus, error) {
+		return []CheckStatus{{Check: store.Check{ID: 99, Name: "Site", URL: "https://site.example"},
+			Last: store.CheckResult{Ts: now, OK: true, CertExpires: now + 5*86400 + 60}}}, nil
+	}
+	a.Eval(t0)
+	if last := sent[len(sent)-1]; !strings.Contains(last, "*Certificate expiring* on Site: the certificate for https://site.example ends in 5 days") {
+		t.Errorf("cert alert = %q", last)
+	}
+
+	if rec := do(t, h, "DELETE", "/api/v1/checks/1", nil, nil); rec.Code != 204 {
+		t.Errorf("delete = %d", rec.Code)
+	}
+	if rec := do(t, h, "PUT", "/api/v1/checks/1", strings.NewReader(`{"name":"Shop","url":"https://x.example"}`), jsonHdr); rec.Code != 404 {
+		t.Errorf("update deleted = %d", rec.Code)
+	}
+}
+
+func TestCheckRun(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != "underdog-uptime" {
+			w.WriteHeader(http.StatusTeapot)
+		}
+		w.Write([]byte("hello"))
+	}))
+	defer site.Close()
+	closed, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := closed.Addr().String()
+	closed.Close()
+
+	c := NewChecker(nil, quiet)
+	for _, tc := range []struct {
+		check store.Check
+		err   string
+	}{
+		{store.Check{URL: site.URL, Every: 60}, ""},
+		{store.Check{URL: site.URL, Every: 60, Expect: 201}, "got 200 OK, expected 201"},
+		{store.Check{URL: site.URL, Every: 60, Contains: "goodbye"}, `the response doesn't contain "goodbye"`},
+		{store.Check{URL: "tcp://" + addr, Every: 60}, "connection refused"},
+	} {
+		r := c.run(context.Background(), tc.check)
+		if r.OK != (tc.err == "") || r.Error != tc.err || r.Ms <= 0 {
+			t.Errorf("%+v: got %+v", tc.check, r)
+		}
+	}
+}

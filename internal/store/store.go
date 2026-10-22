@@ -83,6 +83,25 @@ CREATE TABLE IF NOT EXISTS incidents (
 	detail   TEXT NOT NULL DEFAULT '{}'  -- JSON of the alert as it fired
 );
 CREATE INDEX IF NOT EXISTS incidents_fired ON incidents (fired);
+CREATE TABLE IF NOT EXISTS checks (
+	id       INTEGER PRIMARY KEY,
+	name     TEXT NOT NULL UNIQUE,
+	url      TEXT NOT NULL,
+	every    INTEGER NOT NULL,           -- seconds between checks
+	expect   INTEGER NOT NULL DEFAULT 0, -- HTTP status, or 0 for any below 400
+	contains TEXT NOT NULL DEFAULT '',
+	created  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS check_results (
+	check_id     INTEGER NOT NULL,
+	ts           INTEGER NOT NULL,
+	ok           INTEGER NOT NULL,
+	ms           REAL NOT NULL,
+	code         INTEGER NOT NULL DEFAULT 0,
+	error        TEXT NOT NULL DEFAULT '',
+	cert_expires INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS check_results_ts ON check_results (check_id, ts);
 CREATE TABLE IF NOT EXISTS versions (
 	service TEXT NOT NULL,
 	env     TEXT NOT NULL,
@@ -665,6 +684,7 @@ func (s *Store) Prune(cutoff int64) (int64, error) {
 		`DELETE FROM events WHERE ts < ?`,
 		`DELETE FROM incidents WHERE resolved > 0 AND resolved < ?`,
 		`DELETE FROM silences WHERE until < ?`,
+		`DELETE FROM check_results WHERE ts < ?`,
 	} {
 		if _, err := s.db.Exec(q, cutoff); err != nil {
 			return n, err

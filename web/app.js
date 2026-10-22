@@ -654,6 +654,7 @@ async function route() {
   if (path.startsWith('/host/')) view = hostView(decodeURIComponent(path.slice(6)), params, main, toolbar);
   else if (path === '/explore') view = exploreView(params, main, toolbar);
   else if (path === '/alerts') view = alertsView(main, toolbar);
+  else if (path === '/uptime') view = uptimeView(main, toolbar);
   else if (path === '/logs') view = logsView(params, main, toolbar);
   else if (path === '/traces') view = tracesView(params, main, toolbar);
   else if (path.startsWith('/trace/')) view = traceView(decodeURIComponent(path.slice(7)), main, toolbar);
@@ -1013,6 +1014,145 @@ function logCondition(op, threshold, query, window, href) {
     h('a', { href, class: 'mono' }, query || 'anything'), ` in ${window}`);
 }
 
+// ---------- uptime ----------
+
+const CHECK_EVERY = [[30, 'Every 30 seconds'], [60, 'Every minute'], [300, 'Every 5 minutes'], [900, 'Every 15 minutes']];
+
+const fmtPct = (v) => (v == null ? '–' : v >= 99.995 ? '100%' : trim(v, v >= 99 ? 2 : 1) + '%');
+const fmtMs = (v) => (v == null ? '–' : v >= 1000 ? trim(v / 1000, 2) + ' s' : v >= 10 ? Math.round(v) + ' ms' : v >= 1 ? trim(v, 1) + ' ms' : '<1 ms');
+
+function uptimeView(main, toolbar) {
+  document.title = 'Uptime · underdog';
+  let editing = null; // the check in the form; {} for a new one
+  let last = null; // the latest /checks response
+  let chart = null;
+  let view;
+
+  const addBtn = h('button', { class: 'btn primary', type: 'button' }, 'Add check');
+  addBtn.addEventListener('click', () => { editing = {}; drawForm(); });
+  toolbar.append(rangePicker(() => refresh()), h('span', { class: 'grow' }), addBtn);
+  const formSlot = h('div');
+  const list = h('div');
+  const chartCard = h('section', { class: 'card panel wide uptime-chart' },
+    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Response time'), h('div', { class: 'sub' }, 'Average per bar, as seen from the underdog server'))));
+  main.append(formSlot, list, chartCard);
+
+  function drawForm() {
+    if (!editing) { formSlot.replaceChildren(); return; }
+    const c = editing;
+    const name = h('input', { value: c.name || '', required: true, maxlength: 100, placeholder: 'Shop homepage' });
+    const url = h('input', { class: 'mono', value: c.url || '', required: true, placeholder: 'https://shop.example/health or tcp://db:5432' });
+    const every = h('select', null, CHECK_EVERY.map(([v, label]) => h('option', { value: v, selected: v === (c.every || 60) }, label)));
+    const expect = h('input', { type: 'number', min: 100, max: 599, value: c.expect || '', placeholder: 'any below 400' });
+    const contains = h('input', { value: c.contains || '', maxlength: 200, placeholder: 'optional' });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const save = h('button', { class: 'btn primary', type: 'submit' }, c.id ? 'Save' : 'Add check');
+    const cancel = h('button', { class: 'btn', type: 'button', onclick: () => { editing = null; drawForm(); } }, 'Cancel');
+    const del = c.id && h('button', {
+      class: 'btn danger', type: 'button',
+      onclick: (e) => confirmClick(e, async () => {
+        try {
+          await api('/api/v1/checks/' + c.id, { method: 'DELETE' });
+          editing = null;
+          drawForm();
+          refresh();
+        } catch (e2) { err.textContent = e2.message; }
+      }),
+    }, 'Delete');
+    const form = h('form', { class: 'card check-form', 'aria-label': c.id ? 'Edit check' : 'Add check' },
+      h('h3', null, c.id ? `Edit ${c.name}` : 'Add an uptime check'),
+      h('div', { class: 'check-fields' },
+        h('label', null, h('span', null, 'Name'), name),
+        h('label', { class: 'wide' }, h('span', null, 'URL'), url),
+        h('label', null, h('span', null, 'How often'), every),
+        h('label', null, h('span', null, 'Expected status'), expect),
+        h('label', null, h('span', null, 'Must contain'), contains)),
+      h('p', { class: 'muted hint' }, 'The server requests the URL, or opens a TCP connection for tcp://. Two failures in a row fire the Check failing alert. HTTPS certificates are watched too.'),
+      err,
+      h('div', { class: 'form-actions' }, save, cancel, h('span', { class: 'grow' }), del));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      try {
+        await api('/api/v1/checks' + (c.id ? '/' + c.id : ''), {
+          method: c.id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name.value, url: url.value, every: +every.value, expect: +expect.value || 0, contains: contains.value }),
+        });
+        editing = null;
+        drawForm();
+        refresh();
+      } catch (e2) {
+        err.textContent = e2.message;
+        save.disabled = false;
+      }
+    });
+    formSlot.replaceChildren(form);
+    (c.id ? url : name).focus();
+  }
+
+  // strip draws a check's runs as one bar per bucket, oldest first.
+  function strip(c, res) {
+    const el = h('div', { class: 'strip', role: 'img', 'aria-label': `${fmtPct(c.uptime)} of runs passed` });
+    c.buckets.forEach((b, i) => {
+      const t = res.from + i * res.step;
+      const n = b.up + b.down;
+      const kind = !n ? 'none' : !b.down ? 'up' : !b.up ? 'down' : 'mixed';
+      const when = `${whenFmt(t)}–${timeFmt.format(new Date((t + res.step) * 1000))}`;
+      el.append(h('i', { class: kind, title: n ? `${when}: ${b.up} of ${n} passed` : `${when}: no runs` }));
+    });
+    return el;
+  }
+
+  function row(c, res) {
+    const l = c.last;
+    const state = !l ? status('pending', 'Waiting') : l.ok ? status('up', 'Up') : status('down', 'Down');
+    const certDays = l?.cert_expires ? (l.cert_expires - Date.now() / 1000) / 86400 : null;
+    const edit = h('button', { class: 'btn check-edit', type: 'button', 'aria-label': 'Edit ' + c.name, onclick: () => { editing = c; drawForm(); } }, 'Edit');
+    return h('li', { class: 'check' },
+      h('div', { class: 'check-state' }, state),
+      h('div', { class: 'check-name' }, h('span', { class: 'what' }, c.name), h('span', { class: 'mono muted' }, c.url)),
+      strip(c, res),
+      h('div', { class: 'check-num check-up' }, h('b', null, fmtPct(c.uptime)), h('span', null, 'up')),
+      h('div', { class: 'check-num check-avg' }, h('b', null, fmtMs(c.avg_ms)), h('span', null, 'average')),
+      edit,
+      (l && !l.ok) || (certDays != null && certDays < 30)
+        ? h('div', { class: 'check-note' },
+          l && !l.ok ? h('span', null, l.error) : null,
+          certDays != null && certDays < 30 ? h('span', { class: 'chip' + (certDays < 14 ? ' warn-chip' : '') }, `Certificate ends in ${fmtDuration(certDays * 86400)}`) : null,
+          h('span', { class: 'muted' }, 'checked ' + ago(l.ts)))
+        : null);
+  }
+
+  function draw(res) {
+    last = res;
+    if (!res.checks.length) {
+      fill(list, h('div', { class: 'card empty-state' },
+        h('h2', null, 'No uptime checks yet'),
+        h('p', null, 'Add a URL and the server checks it every minute. You get an alert when it fails twice in a row, or when its certificate is about to end.')));
+      chartCard.hidden = true;
+      return;
+    }
+    fill(list, h('ul', { class: 'card list checks' }, res.checks.map((c) => row(c, res))));
+    chartCard.hidden = false;
+    chart ??= new LineChart(chartCard, { unit: 'secs', height: 200 });
+    const range = { from: res.from, to: res.from + res.step * res.checks[0].buckets.length, step: res.step };
+    chart.setData(res.checks.map((c) => ({
+      key: String(c.id), label: c.name,
+      points: c.buckets.flatMap((b, i) => (b.up + b.down ? [[res.from + i * res.step, b.ms / 1000]] : [])),
+    })), range);
+    loadEvents(range.from, range.to, null).then((evts) => chart.setEvents(evts));
+  }
+
+  view = {
+    nav: 'uptime',
+    destroy() { chart?.destroy(); },
+    async refresh() {
+      draw(await api('/api/v1/checks?' + q({ range: rangeSeconds() + 's' })));
+    },
+  };
+  return view;
+}
+
 // MUTE_FOR are the choices for muting a rule. Longer belongs in the rule.
 const MUTE_FOR = [['1h', 'for 1 hour'], ['4h', 'for 4 hours'], ['24h', 'for 1 day'], ['168h', 'for 1 week']];
 
@@ -1082,6 +1222,18 @@ function alertsView(main) {
 
       const active = a.active.length
         ? h('ul', { class: 'card list' }, a.active.map((x) => {
+          if (x.kind === 'check') {
+            const detail = x.rule === 'Certificate expiring'
+              ? `Certificate ends in ${fmtDuration(x.value * 86400)}`
+              : `${x.error || 'Failing'}, ${x.value} times in a row`;
+            return h('li', null,
+              x.state === 'firing' ? status('firing', 'Firing') : status('pending', 'Pending'),
+              h('span', { class: 'what' }, x.rule),
+              h('a', { href: '#/uptime' }, x.host),
+              h('span', { class: 'mono muted' }, x.target),
+              h('span', { class: 'muted' }, detail),
+              tail(x));
+          }
           if (x.kind === 'logs') {
             return h('li', null,
               x.state === 'firing' ? status('firing', 'Firing') : status('pending', 'Pending'),
@@ -1120,6 +1272,12 @@ function alertsView(main) {
         h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Scope'].map((t) => h('th', null, t)), h('th', null, h('span', { class: 'sr-only' }, 'Mute')))),
         h('tbody', null,
           h('tr', null, h('td', null, 'Host down'), h('td', { class: 'muted' }, `No data for longer than ${a.host_down_after}`), h('td', null, '–'), h('td', { class: 'muted' }, 'All hosts'), muteCell('Host down')),
+          a.checks ? [
+            h('tr', null, h('td', null, 'Check failing'), h('td', { class: 'muted' }, 'An uptime check fails twice in a row'), h('td', null, '–'),
+              h('td', { class: 'muted' }, h('a', { href: '#/uptime' }, 'Uptime checks')), muteCell('Check failing')),
+            h('tr', null, h('td', null, 'Certificate expiring'), h('td', { class: 'muted' }, 'An HTTPS certificate ends within 14 days'), h('td', null, '–'),
+              h('td', { class: 'muted' }, h('a', { href: '#/uptime' }, 'HTTPS checks')), muteCell('Certificate expiring')),
+          ] : null,
           a.rules.map((r) => h('tr', null,
             h('td', null, r.name),
             h('td', null, r.logs
@@ -1141,9 +1299,9 @@ function alertsView(main) {
           h('thead', null, h('tr', null, ['', 'Rule', 'Where', 'Fired', 'Lasted'].map((t) => h('th', null, t)))),
           h('tbody', null, hist.incidents.map((x) => {
             const d = x.detail || {};
-            const where = d.kind === 'logs'
-              ? h('a', { href: d.link, class: 'mono' }, d.query || 'all logs')
-              : h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host);
+            const where = d.kind === 'logs' ? h('a', { href: d.link, class: 'mono' }, d.query || 'all logs')
+              : d.kind === 'check' ? h('a', { href: '#/uptime' }, x.host)
+                : h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host);
             return h('tr', null,
               h('td', null, x.resolved ? h('span', { class: 'muted' }, 'Resolved') : status('firing', 'Firing')),
               h('td', null, x.rule, x.muted ? h('span', { class: 'chip saved-chip', title: 'Fired while muted, so no message was sent' }, 'muted') : null),

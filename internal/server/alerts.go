@@ -36,10 +36,14 @@ type AlertStatus struct {
 	Since     int64             `json:"since"`
 
 	// Log alerts: the search, its window, and a Logs page link to it.
-	Kind   string `json:"kind,omitempty"` // "logs"
+	// Check alerts: the URL checked and why it failed; Host is the
+	// check's name.
+	Kind   string `json:"kind,omitempty"` // "logs" or "check"
 	Query  string `json:"query,omitempty"`
 	Window string `json:"window,omitempty"`
 	Link   string `json:"link,omitempty"`
+	Target string `json:"target,omitempty"`
+	Error  string `json:"error,omitempty"`
 
 	MutedUntil int64 `json:"muted_until,omitempty"` // a silence holds its notifications
 
@@ -58,6 +62,7 @@ type Alerter struct {
 	log       *slog.Logger
 	notify    func(Notice)
 	dests     []destination
+	checks    func() ([]CheckStatus, error) // uptime checks, if any
 
 	mu       sync.Mutex
 	states   map[string]*AlertStatus
@@ -180,6 +185,8 @@ func (a *Alerter) Eval(now time.Time) {
 			Value: float64(n), Threshold: lr.threshold, Op: lr.op,
 		})
 	}
+
+	a.evalChecks(nowTs, seen)
 
 	// Series that vanished (host deleted or pruned) drop out quietly.
 	for key, st := range a.states {
@@ -335,7 +342,9 @@ type Notice struct {
 	Host      string            `json:"host,omitempty"`
 	Tags      map[string]string `json:"tags,omitempty"`
 	Metric    string            `json:"metric,omitempty"`
-	Query     string            `json:"query,omitempty"` // for log alerts
+	Query     string            `json:"query,omitempty"`  // for log alerts
+	Target    string            `json:"target,omitempty"` // for uptime checks: the URL
+	Error     string            `json:"error,omitempty"`  // for uptime checks: why it failed
 	Value     float64           `json:"value"`
 	Op        string            `json:"op,omitempty"`
 	Threshold float64           `json:"threshold"`
@@ -346,13 +355,13 @@ type Notice struct {
 }
 
 func (a *Alerter) notice(s AlertStatus, firing bool, nowTs int64) Notice {
-	n := Notice{Status: "resolved", Rule: s.Rule, Host: s.Host, Tags: s.Tags, Metric: s.Metric, Query: s.Query,
+	n := Notice{Status: "resolved", Rule: s.Rule, Host: s.Host, Tags: s.Tags, Metric: s.Metric, Query: s.Query, Target: s.Target, Error: s.Error,
 		Value: s.Value, Op: s.Op, Threshold: s.Threshold, Since: s.Since, At: nowTs, Text: a.message(s, firing, nowTs)}
 	if firing {
 		n.Status = "firing"
 	}
 	if a.publicURL != "" {
-		if s.Kind == "logs" {
+		if s.Link != "" {
 			n.URL = a.publicURL + "/" + s.Link
 		} else {
 			n.URL = a.publicURL + "/#/host/" + s.Host
@@ -362,8 +371,11 @@ func (a *Alerter) notice(s AlertStatus, firing bool, nowTs int64) Notice {
 }
 
 func (a *Alerter) message(s AlertStatus, firing bool, nowTs int64) string {
-	if s.Kind == "logs" {
+	switch s.Kind {
+	case "logs":
 		return a.logMessage(s, firing, nowTs)
+	case "check":
+		return a.checkMessage(s, firing, nowTs)
 	}
 	where := s.Host
 	if t := model.FormatTags(s.Tags); t != "" {

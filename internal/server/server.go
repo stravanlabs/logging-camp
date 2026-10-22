@@ -31,6 +31,7 @@ type Server struct {
 	logs    *logstore.Store
 	traces  *tracestore.Store
 	alerter *Alerter
+	checker *Checker
 	metrics *otlp.MetricConverter
 	log     *slog.Logger
 	web     fs.FS
@@ -39,18 +40,21 @@ type Server struct {
 }
 
 func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.Store, web fs.FS, version string, log *slog.Logger) *Server {
-	return &Server{
+	s := &Server{
 		cfg:     cfg,
 		store:   st,
 		logs:    logs,
 		traces:  traces,
 		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, logs, log),
+		checker: NewChecker(st, log),
 		metrics: otlp.NewMetricConverter(),
 		log:     log,
 		web:     web,
 		version: version,
 		now:     time.Now,
 	}
+	s.alerter.checks = s.checker.Statuses
+	return s
 }
 
 // Run serves HTTP and runs the alerting and retention loops until ctx ends.
@@ -61,6 +65,7 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go s.alerter.Run(ctx)
+	go s.checker.Run(ctx)
 	go s.pruneLoop(ctx)
 	go func() {
 		<-ctx.Done()
@@ -146,6 +151,10 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/alerts/history", s.handleAlertHistory)
 	read.HandleFunc("POST /api/v1/alerts/test", s.handleTestAlert)
 	read.HandleFunc("POST /api/v1/silences", s.handleAddSilence)
+	read.HandleFunc("GET /api/v1/checks", s.handleChecks)
+	read.HandleFunc("POST /api/v1/checks", s.handleSaveCheck)
+	read.HandleFunc("PUT /api/v1/checks/{id}", s.handleSaveCheck)
+	read.HandleFunc("DELETE /api/v1/checks/{id}", s.handleDeleteCheck)
 	read.HandleFunc("DELETE /api/v1/silences/{id}", s.handleDeleteSilence)
 	read.HandleFunc("GET /api/v1/events", s.handleEvents)
 	read.HandleFunc("DELETE /api/v1/events/{id}", s.handleDeleteEvent)
@@ -304,7 +313,7 @@ func (s *Server) summarize(h store.Host, firing map[string]int) hostSummary {
 func (s *Server) firingByHost() map[string]int {
 	out := map[string]int{}
 	for _, a := range s.alerter.Active() {
-		if a.State == "firing" {
+		if a.State == "firing" && a.Kind != "check" {
 			out[a.Host]++
 		}
 	}
@@ -453,6 +462,11 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 			alerting = append(alerting, ss)
 		}
 	}
+	checks, err := s.store.Checks()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	now := s.now().Unix()
 	silences, err := s.store.Silences(now)
 	if err != nil {
@@ -471,6 +485,7 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		"host_down_after": s.cfg.Alerts.HostDownAfter.String(),
 		"slack":           s.cfg.Alerts.SlackWebhook != "",
 		"destinations":    s.alerter.Destinations(),
+		"checks":          len(checks),
 	})
 }
 
