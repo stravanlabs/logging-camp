@@ -93,9 +93,9 @@ type patternAgg struct {
 	count       int
 	levels      [5]int // lines per level, following Levels
 	first, last int64
-	day          *day // holds the newest line
-	newestID     int64
-	firstSeen    int64
+	day         *day // holds the newest line
+	newestID    int64
+	firstSeen   int64
 }
 
 // Patterns groups matching lines by pattern, most common first, with a

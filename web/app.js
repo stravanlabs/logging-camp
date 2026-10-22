@@ -1198,8 +1198,10 @@ function logsView(params, main, toolbar) {
 
   const searchIn = h('input', {
     class: 'search', type: 'search', value: state.q, spellcheck: 'false', 'aria-label': 'Search logs',
-    placeholder: 'Search: timeout status:>=500 -path:/health*',
+    placeholder: 'Search: timeout status:>=500 -path:/health*', autocomplete: 'off',
+    role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'log-suggest',
   });
+  const suggestBox = h('div', { class: 'suggest', role: 'listbox', id: 'log-suggest', 'aria-label': 'Suggestions', hidden: true });
   const hostList = h('datalist', { id: 'log-hosts' });
   const sourceList = h('datalist', { id: 'log-sources' });
   const hostIn = h('input', { list: 'log-hosts', value: state.host, placeholder: 'all, or web-*', 'aria-label': 'Host', style: 'width:130px', spellcheck: 'false' });
@@ -1216,8 +1218,36 @@ function logsView(params, main, toolbar) {
     }, lv.icon ? h('span', { class: 'status ' + (lv.key === 'error' ? 'firing' : 'pending') }, icon(lv.icon)) : null, lv.label)));
 
   let typing = null;
-  searchIn.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(apply, 350); });
-  searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); apply(); } });
+  searchIn.addEventListener('input', () => {
+    clearTimeout(typing);
+    // Wait for a value before searching on a half-typed status:
+    if (!/:$/.test(caretToken().text)) typing = setTimeout(apply, 350);
+    suggest();
+  });
+  searchIn.addEventListener('keydown', (e) => {
+    const open = !suggestBox.hidden && sugg.length > 0;
+    if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const opts = sugg.filter((x) => !x.header).length;
+      if (e.key === 'ArrowDown') active = (active + 1) % opts;
+      else active = active <= 0 ? opts - 1 : active - 1;
+      drawSuggest();
+    } else if (open && e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault();
+      pick(Math.max(active, 0));
+    } else if (e.key === 'Enter') {
+      if (open && active >= 0) { e.preventDefault(); pick(active); return; }
+      clearTimeout(typing);
+      closeSuggest();
+      apply();
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      closeSuggest();
+    }
+  });
+  searchIn.addEventListener('focus', () => suggest());
+  searchIn.addEventListener('click', () => suggest());
+  searchIn.addEventListener('blur', () => closeSuggest());
   hostIn.addEventListener('change', apply);
   sourceIn.addEventListener('change', apply);
 
@@ -1237,7 +1267,7 @@ function logsView(params, main, toolbar) {
   toolbar.classList.add('pinned');
   toolbar.append(
     rangePicker(() => { state.from = state.to = null; apply(); }),
-    h('label', { class: 'field grow' }, searchIn),
+    h('div', { class: 'field grow search-wrap' }, searchIn, suggestBox),
     helpBtn, filtersBtn,
     h('div', { class: 'more-filters' },
       h('label', { class: 'field' }, 'Host', hostIn, hostList),
@@ -1295,6 +1325,133 @@ function logsView(params, main, toolbar) {
     drawPatternNote();
     stale = true;
     refresh();
+  }
+
+  // ---- Suggestions: field names as you type, then their values ----
+  let sugg = [];   // items: { label, hint, take } or { header }
+  let active = -1; // index among the items that aren't headers
+  let suggestSeq = 0;
+  const valueCache = new Map(); // url -> { at, values }
+
+  // caretToken is the word the caret is in, and where it starts and ends.
+  function caretToken() {
+    const v = searchIn.value, pos = searchIn.selectionStart ?? v.length;
+    let a = pos, b = pos;
+    while (a > 0 && !/\s/.test(v[a - 1])) a--;
+    while (b < v.length && !/\s/.test(v[b])) b++;
+    return { a, b, text: v.slice(a, b) };
+  }
+
+  // replaceToken puts text where the caret's word was.
+  function replaceToken(tok, text) {
+    const v = searchIn.value;
+    const after = v.slice(tok.b);
+    searchIn.value = v.slice(0, tok.a) + text + (text.endsWith(':') || after.startsWith(' ') ? '' : ' ') + after.trimStart();
+    const pos = tok.a + text.length + (text.endsWith(':') ? 0 : 1);
+    searchIn.setSelectionRange(pos, pos);
+  }
+
+  function keyNames() {
+    const seen = new Set();
+    const out = [];
+    const add = (k, hint) => { if (!seen.has(k)) { seen.add(k); out.push([k, hint]); } };
+    for (const k of ['level', 'host', 'source']) add(k, '');
+    for (const k of facets?.tags || []) add(k, 'tag');
+    for (const k of facets?.fields || []) add(k, 'field');
+    return out;
+  }
+
+  // rank keeps matches that start with what was typed first, then ones
+  // that contain it.
+  function rank(items, typed, text) {
+    const t = typed.toLowerCase();
+    const starts = [], has = [];
+    for (const it of items) {
+      const v = text(it).toLowerCase();
+      if (v.startsWith(t)) starts.push(it); else if (v.includes(t)) has.push(it);
+    }
+    return starts.concat(has);
+  }
+
+  async function suggest() {
+    if (document.activeElement !== searchIn) return;
+    const my = ++suggestSeq;
+    const tok = caretToken();
+    const neg = tok.text.startsWith('-') ? '-' : '';
+    const t = tok.text.slice(neg.length);
+    const m = t.match(/^([A-Za-z_@][\w.@/-]*):(.*)$/);
+    if (!m) {
+      if (!t) return showSuggest(emptySuggestions());
+      const keys = rank(keyNames(), t, (k) => k[0]).filter(([k]) => k !== t).slice(0, 8);
+      return showSuggest(keys.map(([k, hint]) => ({ label: neg + k + ':', hint, take: () => { replaceToken(tok, neg + k + ':'); suggest(); } })));
+    }
+    const [, key, typed] = m;
+    if (/^[<>"*]|\.\./.test(typed) || key === 'pattern') return closeSuggest();
+    let values;
+    if (key === 'level') values = ['error', 'warn', 'info', 'debug', 'other'].map((v) => ({ value: v }));
+    else if (key === 'host') values = (facets?.hosts || []).map((v) => ({ value: v }));
+    else if (key === 'source') values = (facets?.sources || []).map((v) => ({ value: v }));
+    else {
+      // Values among lines matching the rest of the search, so they fit.
+      const rest = (searchIn.value.slice(0, tok.a) + ' ' + searchIn.value.slice(tok.b)).trim();
+      const url = '/api/v1/logs/values?' + q({ ...filters(), q: rest, key, limit: 30 });
+      const hit = valueCache.get(url);
+      if (hit && Date.now() - hit.at < 30000) values = hit.values;
+      else {
+        try { values = (await api(url)).values; } catch { values = []; }
+        valueCache.set(url, { at: Date.now(), values });
+        if (my !== suggestSeq) return;
+      }
+    }
+    const items = rank(values, typed, (v) => v.value).filter((v) => v.value !== typed).slice(0, 10);
+    showSuggest(items.map((v) => ({
+      label: fieldTerm(key, v.value, neg === '-'), hint: v.count != null ? countFmt.format(v.count) : '',
+      take: () => { replaceToken(tok, fieldTerm(key, v.value, neg === '-')); closeSuggest(); clearTimeout(typing); apply(); },
+    })));
+  }
+
+  function emptySuggestions() { return []; }
+
+  function showSuggest(items) {
+    sugg = items;
+    active = -1;
+    drawSuggest();
+  }
+
+  function drawSuggest() {
+    const open = sugg.length > 0 && document.activeElement === searchIn;
+    suggestBox.hidden = !open;
+    searchIn.setAttribute('aria-expanded', String(open));
+    if (!open) { searchIn.removeAttribute('aria-activedescendant'); return; }
+    let i = -1;
+    fill(suggestBox, sugg.map((it) => {
+      if (it.header) return h('div', { class: 'sg-head', role: 'presentation' }, it.header);
+      const n = ++i;
+      return h('div', {
+        class: 'sg-opt', role: 'option', id: 'sg-' + n, 'aria-selected': String(n === active),
+        onmousedown: (e) => e.preventDefault(), // keep the focus in the box
+        onclick: () => pick(n),
+      }, h('span', { class: 'sg-label' }, it.label), it.hint ? h('span', { class: 'sg-hint' }, it.hint) : null,
+        it.remove ? h('button', {
+          class: 'sg-x', type: 'button', 'aria-label': 'Remove', title: 'Remove',
+          onclick: (e) => { e.stopPropagation(); it.remove(); },
+        }, '×') : null);
+    }));
+    if (active >= 0) {
+      searchIn.setAttribute('aria-activedescendant', 'sg-' + active);
+      suggestBox.querySelector('#sg-' + active)?.scrollIntoView({ block: 'nearest' });
+    } else searchIn.removeAttribute('aria-activedescendant');
+  }
+
+  function pick(n) {
+    const it = sugg.filter((x) => !x.header)[n];
+    if (it) it.take();
+  }
+
+  function closeSuggest() {
+    suggestSeq++;
+    sugg = [];
+    drawSuggest();
   }
 
   function setView(v, reload = true) {

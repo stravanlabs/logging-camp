@@ -2,6 +2,7 @@ package logstore
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -120,5 +121,49 @@ func TestFieldSearch(t *testing.T) {
 	s2 := open(t, dir)
 	if !s2.knownKey("duration_ms") || s2.knownKey("nope") {
 		t.Error("fields not reloaded")
+	}
+}
+
+func TestValues(t *testing.T) {
+	s := open(t, t.TempDir())
+	at := func(sec int) int64 { return ms(noon.Add(time.Duration(sec-100) * time.Second)) }
+	var lines []model.LogLine
+	for i, st := range []int{200, 200, 200, 404, 500, 200} {
+		lines = append(lines, model.LogLine{Ts: at(i), Message: fmt.Sprintf(`{"msg":"done","status":%d,"body":{"click_id":"c-%d"}}`, st, i%2)})
+	}
+	if _, err := s.Ingest(model.LogPayload{Host: "api-1", Tags: map[string]string{"env": "prod"}, Lines: lines}, noon); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ingest(model.LogPayload{Host: "web-1", Tags: map[string]string{"env": "dev"}, Lines: []model.LogLine{{Ts: at(9), Message: "hi"}}}, noon); err != nil {
+		t.Fatal(err)
+	}
+	q := Query{From: ms(noon.Add(-time.Hour)), To: ms(noon) + 1}
+	vals := func(q Query, key string) string {
+		t.Helper()
+		got, err := s.Values(q, key, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, v := range got {
+			out = append(out, fmt.Sprintf("%s=%d", v.Value, v.Count))
+		}
+		return strings.Join(out, " ")
+	}
+	if got := vals(q, "status"); got != "200=4 404=1 500=1" {
+		t.Errorf("status values = %s", got)
+	}
+	if got := vals(q, "click_id"); got != "c-0=3 c-1=3" {
+		t.Errorf("click_id (nested) values = %s", got)
+	}
+	if got := vals(q, "env"); got != "prod=6 dev=1" {
+		t.Errorf("env (tag) values = %s", got)
+	}
+	q.Text = "-status:200"
+	if got := vals(q, "status"); got != "404=1 500=1" {
+		t.Errorf("values within a search = %s", got)
+	}
+	if got := vals(q, "nope"); got != "" {
+		t.Errorf("unknown key = %q", got)
 	}
 }

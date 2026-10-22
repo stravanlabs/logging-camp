@@ -249,6 +249,36 @@ func (s *Server) handleLogPatterns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// handleLogValues lists the most common values of one field or tag among
+// recent lines matching the other filters, for search suggestions.
+func (s *Server) handleLogValues(w http.ResponseWriter, r *http.Request) {
+	q, err := s.logQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	key := r.URL.Query().Get("key")
+	if key == "" {
+		writeError(w, http.StatusBadRequest, "key is required")
+		return
+	}
+	limit, err := intParam(r, "limit", 30)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	values, err := s.logs.Values(q, key, int(limit))
+	if errors.Is(err, logstore.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), logstore.ErrInvalid.Error()+": "))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": key, "values": values})
+}
+
 // handleLogContext returns the lines around one line from the same stream.
 func (s *Server) handleLogContext(w http.ResponseWriter, r *http.Request) {
 	id, err1 := intParam(r, "id", 0)
