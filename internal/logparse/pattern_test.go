@@ -52,6 +52,12 @@ func TestPatternRequest(t *testing.T) {
 			`handled "GET /offers/{id}" 4xx`},
 		{"fetched", map[string]string{"method": "GET", "url": "https://partner.example.com/feed/42.xml?key=x"},
 			`fetched "GET /feed/<id>"`},
+		// Laravel: a path with no leading slash, a route name that isn't a
+		// path, and fields under context.
+		{"API request", map[string]string{"request_method": "POST", "route_name": "orders.items.store", "request_path": "api/orders/9b2f6c1e-4d3a-4e8b-a1f0-5c7d2e9a8b31/items", "status_code": "422"},
+			`API request "POST /api/orders/<id>/items" 4xx`},
+		{"API request", map[string]string{"context.method": "GET", "route": "users.index", "context.path": "api/users", "context.status": "200"},
+			`API request "GET /api/users" 2xx`},
 		// A message that names its request already gets the status alone.
 		{"GET /api/v1/offers/7 200 in 9ms", map[string]string{"method": "GET", "path": "/api/v1/offers/7", "status": "200"},
 			`GET /api/v1/offers/<num> <num> in <num>ms 2xx`},
@@ -60,6 +66,7 @@ func TestPatternRequest(t *testing.T) {
 		{"config loaded", map[string]string{"path": "/etc/app/config.yaml"}, "config loaded"},
 		{"job done", map[string]string{"status": "done", "method": "sync", "path": "/tmp/x"}, "job done"},
 		{"odd", map[string]string{"status": "999"}, "odd"},
+		{"saved", map[string]string{"method": "PUT", "path": "notes.txt"}, `saved`},
 	}
 	for _, c := range cases {
 		if got := Pattern(c.msg, c.attrs); got != c.want {

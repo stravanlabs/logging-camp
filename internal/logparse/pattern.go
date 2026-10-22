@@ -51,10 +51,11 @@ func cut(s string, n int) string {
 
 // Fields that describe an HTTP request, as apps, frameworks and
 // OpenTelemetry name them, best first: a route such as /offers/{id} groups
-// better than the path it matched.
+// better than the path it matched. Laravel's JSON logs put them under
+// "context.", which is looked at too.
 var (
-	methodKeys = []string{"method", "http.method", "http.request.method", "request.method", "req.method", "http_method", "httpMethod"}
-	pathKeys   = []string{"route", "http.route", "request.route", "path", "url.path", "http.target", "request.path", "req.path",
+	methodKeys = []string{"method", "http.method", "http.request.method", "request.method", "request_method", "req.method", "http_method", "httpMethod"}
+	pathKeys   = []string{"route", "http.route", "request.route", "path", "url.path", "http.target", "request.path", "request_path", "req.path",
 		"uri", "request_uri", "request.uri", "url", "url.full", "http.url", "request.url", "req.url"}
 	statusKeys = []string{"status", "status_code", "statusCode", "http.status_code", "http.response.status_code",
 		"response.status", "response.status_code", "res.statusCode", "res.status", "http.status"}
@@ -70,27 +71,27 @@ func withRequest(s string, attrs map[string]string) string {
 	if len(attrs) == 0 {
 		return s
 	}
-	var method, path, class string
-	for _, k := range methodKeys {
-		if v := strings.ToUpper(attrs[k]); httpMethods[v] {
-			method = v
-			break
+	field := func(keys []string, ok func(string) bool) string {
+		for _, k := range keys {
+			for _, v := range [...]string{attrs[k], attrs["context."+k]} {
+				if v != "" && ok(v) {
+					return v
+				}
+			}
 		}
+		return ""
 	}
-	for _, k := range statusKeys {
-		if v := attrs[k]; len(v) == 3 && v[0] >= '1' && v[0] <= '5' && strings.Trim(v, "0123456789") == "" {
-			class = v[:1] + "xx"
-			break
-		}
-	}
+	method := strings.ToUpper(field(methodKeys, func(v string) bool { return httpMethods[strings.ToUpper(v)] }))
+	class := field(statusKeys, func(v string) bool {
+		return len(v) == 3 && v[0] >= '1' && v[0] <= '5' && strings.Trim(v, "0123456789") == ""
+	})
 	if method == "" && class == "" {
 		return s
 	}
-	for _, k := range pathKeys {
-		if path = requestPath(attrs[k]); path != "" {
-			break
-		}
+	if class != "" {
+		class = class[:1] + "xx"
 	}
+	path := requestPath(field(pathKeys, func(v string) bool { return requestPath(v) != "" }))
 	var req []string
 	// A message such as "GET /offers/7 200" names its request already.
 	if path != "" && !strings.Contains(s, path) {
@@ -106,7 +107,9 @@ func withRequest(s string, attrs map[string]string) string {
 }
 
 // requestPath reads a path or URL as its path alone, with numbers and IDs
-// masked, or "" when v isn't one.
+// masked, or "" when v isn't one. Laravel writes paths without the leading
+// slash, as in api/orders; a word with no slash, such as a route name like
+// orders.index, isn't taken for one.
 func requestPath(v string) string {
 	if _, rest, ok := strings.Cut(v, "://"); ok {
 		i := strings.IndexByte(rest, '/')
@@ -116,7 +119,10 @@ func requestPath(v string) string {
 		v = rest[i:]
 	}
 	if !strings.HasPrefix(v, "/") {
-		return ""
+		if !strings.Contains(v, "/") || strings.ContainsAny(v, " \t") {
+			return ""
+		}
+		v = "/" + v
 	}
 	v, _, _ = strings.Cut(v, "?")
 	v, _, _ = strings.Cut(v, "#")
