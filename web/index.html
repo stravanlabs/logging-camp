@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>underdog</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // Apply a saved theme before first paint so there's no flash.
+    try { var t = localStorage.getItem('underdog.theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/" aria-label="underdog home">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+        <ellipse cx="12" cy="16" rx="5.2" ry="4.4"/>
+        <ellipse cx="5.2" cy="10.2" rx="2.2" ry="2.8" transform="rotate(-18 5.2 10.2)"/>
+        <ellipse cx="9.4" cy="6" rx="2.2" ry="2.9" transform="rotate(-6 9.4 6)"/>
+        <ellipse cx="14.6" cy="6" rx="2.2" ry="2.9" transform="rotate(6 14.6 6)"/>
+        <ellipse cx="18.8" cy="10.2" rx="2.2" ry="2.8" transform="rotate(18 18.8 10.2)"/>
+      </svg>
+      <span>underdog</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#/" data-nav="hosts">Hosts</a>
+      <a href="#/logs" data-nav="logs">Logs</a>
+      <a href="#/explore" data-nav="explore">Explore</a>
+      <a href="#/alerts" data-nav="alerts">Alerts</a>
+    </nav>
+    <div class="spacer"></div>
+    <div class="live" aria-live="polite">
+      <span class="pulse" aria-hidden="true"></span>
+      <span class="when">Loading…</span>
+      <button type="button" aria-pressed="false">Pause</button>
+    </div>
+    <button class="icon-btn" id="theme" type="button"></button>
+  </header>
+  <div class="toolbar" id="toolbar"></div>
+  <main id="view"></main>
+  <script src="app.js"></script>
+</body>
+</html>

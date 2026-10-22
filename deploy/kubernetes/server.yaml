@@ -1,0 +1,109 @@
+# underdog server: one replica with a persistent SQLite volume.
+# SQLite has a single writer, so keep replicas at 1 and use Recreate.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: underdog
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: underdog
+  namespace: underdog
+type: Opaque
+stringData:
+  api-key: change-me          # openssl rand -hex 24
+  slack-webhook: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: underdog-config
+  namespace: underdog
+data:
+  underdog.yaml: |
+    listen: ":8080"
+    db: /data/underdog.db
+    retention: 168h
+    logs:
+      max_size: 15GB          # leave room on the 20Gi volume for metrics
+    api_keys: ["${UNDERDOG_API_KEY}"]
+    alerts:
+      slack_webhook: ${UNDERDOG_SLACK_WEBHOOK}
+      host_down_after: 2m
+      rules:
+        - {name: High CPU, metric: cpu.usage_pct, op: ">", threshold: 90, for: 10m}
+        - {name: Memory pressure, metric: mem.used_pct, op: ">", threshold: 92, for: 5m}
+        - {name: Disk almost full, metric: disk.used_pct, op: ">", threshold: 85}
+        - {name: Error log spike, metric: logs.lines_per_min, tags: {level: error}, op: ">", threshold: 50, for: 5m}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: underdog-data
+  namespace: underdog
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: underdog
+  namespace: underdog
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: underdog}
+  template:
+    metadata:
+      labels: {app: underdog}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: server
+          image: underdog:latest   # replace with your registry image
+          args: [server, --config, /etc/underdog/underdog.yaml]
+          env:
+            - name: UNDERDOG_API_KEY
+              valueFrom: {secretKeyRef: {name: underdog, key: api-key}}
+            - name: UNDERDOG_SLACK_WEBHOOK
+              valueFrom: {secretKeyRef: {name: underdog, key: slack-webhook}}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /etc/underdog}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: underdog-data}
+        - name: config
+          configMap: {name: underdog-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: underdog
+  namespace: underdog
+spec:
+  selector: {app: underdog}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

@@ -1,0 +1,64 @@
+# underdog server config. ${VAR} is expanded from the environment, so keep
+# secrets in env vars rather than in this file.
+
+listen: ":8080"
+db: underdog.db           # SQLite file; back it up like any other database
+retention: 168h           # keep 7 days of points
+public_url: ""            # e.g. https://underdog.internal; alert messages link here
+
+# Agents and scripts send "Authorization: Bearer <key>". Any key in the list
+# works, which makes rotation painless. UNDERDOG_API_KEY is also accepted.
+api_keys:
+  - ${UNDERDOG_API_KEY}
+
+# Logs go in one SQLite file per day, so old days are deleted whole.
+logs:
+  dir: ""                 # default: next to db, e.g. underdog-logs/
+  retention: 168h         # default: the same as retention above
+  max_size: ""            # e.g. 20GB; when set, the oldest days go first
+  # Mask passwords, tokens, card numbers and the like in lines sent straight
+  # to the server (over OTLP or the API). Agents mask before sending too.
+  redact: on              # on or off
+  redact_keys: []         # more field names to mask, e.g. [email, phone]
+
+# Optional basic auth for the dashboard and read API. Leave both empty when
+# the server already sits behind a VPN or an authenticating proxy.
+ui:
+  username: ""
+  password: ""
+
+alerts:
+  slack_webhook: ${UNDERDOG_SLACK_WEBHOOK}
+  host_down_after: 2m     # a host that sends nothing for this long is "down"
+  eval_interval: 15s
+  rules:
+    # A rule fires once its condition has held for "for" (default: at once),
+    # sends one Slack message, and sends one more when it resolves.
+    - name: High CPU
+      metric: cpu.usage_pct
+      op: ">"
+      threshold: 90
+      for: 10m
+    - name: Memory pressure
+      metric: mem.used_pct
+      op: ">"
+      threshold: 92
+      for: 5m
+    - name: Disk almost full
+      metric: disk.used_pct
+      op: ">"
+      threshold: 85
+    - name: Database disk almost full
+      metric: disk.used_pct
+      host: "db-*"        # glob on the host name
+      tags: { mount: / }  # exact tag match; "*" means "has this tag"
+      op: ">"
+      threshold: 75
+    # The agent counts the log lines it ships per level, so a burst of
+    # errors can page you like any other metric.
+    - name: Error log spike
+      metric: logs.lines_per_min
+      tags: { level: error }
+      op: ">"
+      threshold: 50
+      for: 5m

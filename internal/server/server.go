@@ -1,0 +1,449 @@
+// Package server is the underdog HTTP server: ingest, query API, alerting
+// and the embedded dashboard.
+package server
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/scottzirkel/underdog/internal/logstore"
+	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/scottzirkel/underdog/internal/store"
+)
+
+const maxIngestBytes = 16 << 20
+
+type Server struct {
+	cfg     Config
+	store   *store.Store
+	logs    *logstore.Store
+	alerter *Alerter
+	log     *slog.Logger
+	web     fs.FS
+	version string
+	now     func() time.Time
+}
+
+func New(cfg Config, st *store.Store, logs *logstore.Store, web fs.FS, version string, log *slog.Logger) *Server {
+	return &Server{
+		cfg:     cfg,
+		store:   st,
+		logs:    logs,
+		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, log),
+		log:     log,
+		web:     web,
+		version: version,
+		now:     time.Now,
+	}
+}
+
+// Run serves HTTP and runs the alerting and retention loops until ctx ends.
+func (s *Server) Run(ctx context.Context) error {
+	srv := &http.Server{
+		Addr:              s.cfg.Listen,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go s.alerter.Run(ctx)
+	go s.pruneLoop(ctx)
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shut)
+	}()
+	s.log.Info("underdog server listening", "addr", s.cfg.Listen, "db", s.cfg.DB, "retention", s.cfg.Retention,
+		"logs", s.cfg.LogsDir(), "log_retention", s.cfg.Logs.Retention, "log_redact", s.cfg.Logs.Redact != "off",
+		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Username != "")
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// pruneLoop drops old points hourly, and old log days every ten minutes
+// so a size cap catches up quickly when logs get busy.
+func (s *Server) pruneLoop(ctx context.Context) {
+	prunePoints := func() {
+		cutoff := s.now().Add(-s.cfg.Retention).Unix()
+		n, err := s.store.Prune(cutoff)
+		if err != nil {
+			s.log.Error("prune", "err", err)
+		} else if n > 0 {
+			s.log.Info("pruned old points", "deleted", n)
+		}
+	}
+	pruneLogs := func() {
+		removed, err := s.logs.Prune(s.now(), s.cfg.Logs.MaxBytes)
+		if err != nil {
+			s.log.Error("prune logs", "err", err)
+		} else if len(removed) > 0 {
+			s.log.Info("deleted old log files", "files", removed)
+		}
+	}
+	prunePoints()
+	pruneLogs()
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for i := 1; ; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pruneLogs()
+			if i%6 == 0 {
+				prunePoints()
+			}
+		}
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
+	mux.Handle("POST /api/v1/ingest", s.requireKey(http.HandlerFunc(s.handleIngest)))
+	mux.Handle("POST /api/v1/logs", s.requireKey(http.HandlerFunc(s.handleLogIngest)))
+	// OpenTelemetry SDKs append /v1/logs to the endpoint they're given.
+	mux.Handle("POST /v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
+	mux.Handle("POST /otlp/v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
+
+	read := http.NewServeMux()
+	read.HandleFunc("GET /api/v1/hosts", s.handleHosts)
+	read.HandleFunc("GET /api/v1/hosts/{name}", s.handleHost)
+	read.HandleFunc("DELETE /api/v1/hosts/{name}", s.handleDeleteHost)
+	read.HandleFunc("GET /api/v1/metrics", s.handleMetrics)
+	read.HandleFunc("GET /api/v1/query", s.handleQuery)
+	read.HandleFunc("GET /api/v1/latest", s.handleLatest)
+	read.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+	read.HandleFunc("GET /api/v1/logs", s.handleLogs)
+	read.HandleFunc("GET /api/v1/logs/histogram", s.handleLogHistogram)
+	read.HandleFunc("GET /api/v1/logs/context", s.handleLogContext)
+	read.HandleFunc("GET /api/v1/logs/facets", s.handleLogFacets)
+	read.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
+	})
+	if s.web != nil {
+		read.Handle("GET /", http.FileServerFS(s.web))
+	}
+	mux.Handle("/", s.requireUI(read))
+	return logRequests(s.log, mux)
+}
+
+func (s *Server) validKey(r *http.Request) bool {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		tok = r.Header.Get("X-Api-Key")
+	}
+	if tok == "" {
+		return false
+	}
+	for _, k := range s.cfg.APIKeys {
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(k)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) requireKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.validKey(r) {
+			writeError(w, http.StatusUnauthorized, "missing or invalid API key")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireUI applies basic auth when it's configured. An API key also works,
+// so scripts can use the read API without the UI password.
+func (s *Server) requireUI(next http.Handler) http.Handler {
+	if s.cfg.UI.Username == "" {
+		return next
+	}
+	user, pass := []byte(s.cfg.UI.Username), []byte(s.cfg.UI.Password)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if ok && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.validKey(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="underdog"`)
+		writeError(w, http.StatusUnauthorized, "authentication required")
+	})
+}
+
+// body returns the request body, unzipped when it's gzipped, with a size cap.
+func body(w http.ResponseWriter, r *http.Request) (io.ReadCloser, error) {
+	b := http.MaxBytesReader(w, r.Body, maxIngestBytes)
+	if r.Header.Get("Content-Encoding") != "gzip" {
+		return b, nil
+	}
+	zr, err := gzip.NewReader(b)
+	if err != nil {
+		return nil, errors.New("bad gzip body")
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(zr, 4*maxIngestBytes), zr}, nil
+}
+
+// decodeJSON reads a JSON request body into v, answering 400 on failure.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	b, err := body(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	defer b.Close()
+	if err := json.NewDecoder(b).Decode(v); err != nil {
+		code := http.StatusBadRequest
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, code, "bad JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
+	var p model.Payload
+	if !decodeJSON(w, r, &p) {
+		return
+	}
+	n, err := s.store.Ingest(p, s.now())
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		s.log.Error("ingest", "host", p.Host, "err", err)
+		writeError(w, http.StatusInternalServerError, "could not store points")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"accepted": n, "rejected": len(p.Points) - n})
+}
+
+// hostSummary is a host plus the handful of numbers the overview shows.
+type hostSummary struct {
+	store.Host
+	Status string             `json:"status"` // up or down
+	Stats  map[string]float64 `json:"stats"`
+	Alerts int                `json:"alerts"`
+}
+
+var summaryMetrics = []string{"cpu.usage_pct", "mem.used_pct", "load.1", "disk.used_pct", "swap.used_pct"}
+
+func (s *Server) summarize(h store.Host, firing map[string]int) hostSummary {
+	hs := hostSummary{Host: h, Status: "up", Stats: map[string]float64{}, Alerts: firing[h.Name]}
+	if s.now().Unix()-h.LastSeen > int64(s.cfg.Alerts.HostDownAfter.Seconds()) {
+		hs.Status = "down"
+	}
+	for _, m := range summaryMetrics {
+		for _, lv := range s.store.Latest(store.Filter{Metric: m, Host: h.Name}) {
+			// Several disks: the fullest one is the one that matters.
+			if cur, ok := hs.Stats[m]; !ok || lv.Value > cur {
+				hs.Stats[m] = lv.Value
+			}
+		}
+	}
+	return hs
+}
+
+func (s *Server) firingByHost() map[string]int {
+	out := map[string]int{}
+	for _, a := range s.alerter.Active() {
+		if a.State == "firing" {
+			out[a.Host]++
+		}
+	}
+	return out
+}
+
+func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+	firing := s.firingByHost()
+	hosts := s.store.Hosts()
+	out := make([]hostSummary, 0, len(hosts))
+	for _, h := range hosts {
+		out = append(out, s.summarize(h, firing))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
+	h, ok := s.store.Host(r.PathValue("name"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such host")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.summarize(h, s.firingByHost()))
+}
+
+func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, ok := s.store.Host(name); !ok {
+		writeError(w, http.StatusNotFound, "no such host")
+		return
+	}
+	if err := s.store.DeleteHost(name); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.logs.DeleteHost(name); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Metrics())
+}
+
+// filterFrom reads metric, host and repeated tag=key:value parameters.
+func filterFrom(r *http.Request) (store.Filter, error) {
+	q := r.URL.Query()
+	f := store.Filter{Metric: q.Get("metric"), Host: q.Get("host")}
+	if f.Metric == "" {
+		return f, errors.New("metric is required")
+	}
+	for _, t := range q["tag"] {
+		k, v, ok := strings.Cut(t, ":")
+		if !ok || k == "" {
+			return f, errors.New("tag must look like key:value")
+		}
+		if f.Tags == nil {
+			f.Tags = map[string]string{}
+		}
+		f.Tags[k] = v
+	}
+	return f, nil
+}
+
+func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
+	f, err := filterFrom(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	now := s.now().Unix()
+	query := store.Query{Filter: f, Agg: q.Get("agg"), To: now}
+	// range=6h is shorthand for "the last six hours".
+	if rng := q.Get("range"); rng != "" {
+		d, err := time.ParseDuration(rng)
+		if err != nil || d <= 0 {
+			writeError(w, http.StatusBadRequest, "range must be a duration like 1h or 30m")
+			return
+		}
+		query.From = now - int64(d.Seconds())
+	}
+	for name, dst := range map[string]*int64{"from": &query.From, "to": &query.To, "step": &query.Step} {
+		if v := q.Get(name); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, name+" must be an integer (unix seconds)")
+				return
+			}
+			*dst = n
+		}
+	}
+	if q.Has("by") {
+		query.By = []string{}
+		for _, d := range strings.Split(q.Get("by"), ",") {
+			if d = strings.TrimSpace(d); d != "" && d != "all" {
+				query.By = append(query.By, d)
+			}
+		}
+	}
+	if query.From <= 0 || query.From >= query.To {
+		query.From = query.To - 3600
+	}
+	if query.Step <= 0 {
+		query.Step = store.AutoStep(query.From, query.To)
+	}
+	query.From -= query.From % query.Step
+	res, err := s.store.Query(query)
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": query.From, "to": query.To, "step": query.Step, "series": res,
+	})
+}
+
+func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request) {
+	f, err := filterFrom(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.store.Latest(f))
+}
+
+func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
+	rules := s.alerter.Rules()
+	if rules == nil {
+		rules = []Rule{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active":          s.alerter.Active(),
+		"rules":           rules,
+		"host_down_after": s.cfg.Alerts.HostDownAfter.String(),
+		"slack":           s.cfg.Alerts.SlackWebhook != "",
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// logRequests logs failed requests only; successful ingest every 10s per
+// host would drown everything else.
+func logRequests(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		if sw.code >= 400 {
+			log.Warn("request failed", "method", r.Method, "path", r.URL.Path, "status", sw.code, "remote", r.RemoteAddr)
+		}
+	})
+}

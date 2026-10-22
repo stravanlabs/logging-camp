@@ -1,0 +1,379 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scottzirkel/underdog/internal/logstore"
+	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/scottzirkel/underdog/internal/store"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func newTestServer(t *testing.T, cfg Config) (*Server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	logs, err := logstore.Open(filepath.Join(t.TempDir(), "logs"), 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logs.Close() })
+	if cfg.APIKeys == nil {
+		cfg.APIKeys = []string{"secret"}
+	}
+	if cfg.Alerts.HostDownAfter == 0 {
+		cfg.Alerts.HostDownAfter = 2 * time.Minute
+	}
+	if cfg.Logs.Retention == 0 {
+		cfg.Logs.Retention = 7 * 24 * time.Hour
+	}
+	return New(cfg, st, logs, nil, "test", quiet), st
+}
+
+func do(t *testing.T, h http.Handler, method, path string, body io.Reader, hdr map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestIngestAndQuery(t *testing.T) {
+	srv, _ := newTestServer(t, Config{})
+	h := srv.Handler()
+
+	payload, _ := json.Marshal(model.Payload{Host: "web-1", Points: []model.Point{
+		{Metric: "cpu.usage_pct", Value: 42}, {Metric: "disk.used_pct", Value: 70, Tags: map[string]string{"mount": "/"}},
+	}})
+	if rec := do(t, h, "POST", "/api/v1/ingest", bytes.NewReader(payload), nil); rec.Code != 401 {
+		t.Errorf("ingest without key = %d, want 401", rec.Code)
+	}
+	if rec := do(t, h, "POST", "/api/v1/ingest", bytes.NewReader(payload), map[string]string{"Authorization": "Bearer wrong"}); rec.Code != 401 {
+		t.Errorf("ingest with wrong key = %d, want 401", rec.Code)
+	}
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(payload)
+	zw.Close()
+	rec := do(t, h, "POST", "/api/v1/ingest", &gz, map[string]string{"Authorization": "Bearer secret", "Content-Encoding": "gzip"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"accepted":2`) {
+		t.Fatalf("gzip ingest = %d %s", rec.Code, rec.Body)
+	}
+
+	rec = do(t, h, "GET", "/api/v1/hosts", nil, nil)
+	var hosts []hostSummary
+	json.Unmarshal(rec.Body.Bytes(), &hosts)
+	if len(hosts) != 1 || hosts[0].Status != "up" || hosts[0].Stats["cpu.usage_pct"] != 42 || hosts[0].Stats["disk.used_pct"] != 70 {
+		t.Errorf("hosts = %s", rec.Body)
+	}
+
+	rec = do(t, h, "GET", "/api/v1/query?metric=disk.used_pct&tag=mount:/&range=1h", nil, nil)
+	var qr struct {
+		Step   int64          `json:"step"`
+		Series []store.Result `json:"series"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &qr)
+	if rec.Code != 200 || len(qr.Series) != 1 || qr.Series[0].Points[0][1] != 70 || qr.Step != 15 {
+		t.Errorf("query = %d %s", rec.Code, rec.Body)
+	}
+
+	for _, bad := range []string{"/api/v1/query", "/api/v1/query?metric=x&range=nope", "/api/v1/query?metric=x&agg=median", "/api/v1/query?metric=x&tag=novalue"} {
+		if rec := do(t, h, "GET", bad, nil, nil); rec.Code != 400 {
+			t.Errorf("GET %s = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	if rec := do(t, h, "DELETE", "/api/v1/hosts/web-1", nil, nil); rec.Code != 204 {
+		t.Errorf("delete = %d", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/api/v1/hosts/web-1", nil, nil); rec.Code != 404 {
+		t.Errorf("deleted host = %d, want 404", rec.Code)
+	}
+}
+
+func TestUIAuth(t *testing.T) {
+	srv, _ := newTestServer(t, Config{UI: UIConfig{Username: "admin", Password: "pw"}})
+	h := srv.Handler()
+	if rec := do(t, h, "GET", "/api/v1/hosts", nil, nil); rec.Code != 401 || rec.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("no auth = %d, want 401 with a challenge", rec.Code)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/hosts", nil)
+	req.SetBasicAuth("admin", "pw")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("basic auth = %d", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/api/v1/hosts", nil, map[string]string{"X-Api-Key": "secret"}); rec.Code != 200 {
+		t.Errorf("api key on read API = %d", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/healthz", nil, nil); rec.Code != 200 {
+		t.Errorf("healthz should stay open, got %d", rec.Code)
+	}
+}
+
+func TestAlerter(t *testing.T) {
+	_, st := newTestServer(t, Config{})
+	cfg := AlertConfig{
+		HostDownAfter: 2 * time.Minute,
+		Rules:         []Rule{{Name: "High CPU", Metric: "cpu.usage_pct", Op: ">", Threshold: 90, For: time.Minute}},
+	}
+	a := NewAlerter(cfg, "https://underdog.example", st, quiet)
+	var sent []string
+	a.notify = func(text string) { sent = append(sent, text) }
+
+	t0 := time.Unix(1_700_000_000, 0)
+	ingest := func(at time.Time, v float64) {
+		t.Helper()
+		if _, err := st.Ingest(model.Payload{Host: "web-1", Points: []model.Point{{Metric: "cpu.usage_pct", Ts: at.Unix(), Value: v}}}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ingest(t0, 95)
+	a.Eval(t0)
+	if act := a.Active(); len(act) != 1 || act[0].State != "pending" || len(sent) != 0 {
+		t.Fatalf("after first breach: active=%+v sent=%v", act, sent)
+	}
+
+	ingest(t0.Add(61*time.Second), 97)
+	a.Eval(t0.Add(61 * time.Second))
+	if act := a.Active(); len(act) != 1 || act[0].State != "firing" || len(sent) != 1 {
+		t.Fatalf("after hold: active=%+v sent=%v", act, sent)
+	}
+	if !strings.Contains(sent[0], "High CPU") || !strings.Contains(sent[0], "97") || !strings.Contains(sent[0], "underdog.example/#/host/web-1") {
+		t.Errorf("firing message = %q", sent[0])
+	}
+
+	// Still breaching: no repeat notification.
+	a.Eval(t0.Add(70 * time.Second))
+	if len(sent) != 1 {
+		t.Errorf("re-notified while still firing: %v", sent)
+	}
+
+	ingest(t0.Add(80*time.Second), 20)
+	a.Eval(t0.Add(80 * time.Second))
+	if len(a.Active()) != 0 || len(sent) != 2 || !strings.Contains(sent[1], "resolved") {
+		t.Errorf("after recovery: active=%+v sent=%v", a.Active(), sent)
+	}
+
+	// The host goes quiet: host-down fires, and the CPU rule stays frozen
+	// instead of resolving.
+	ingest(t0.Add(90*time.Second), 99)
+	a.Eval(t0.Add(90 * time.Second)) // pending again
+	a.Eval(t0.Add(10 * time.Minute))
+	var down bool
+	for _, s := range a.Active() {
+		if s.Rule == hostDownRule && s.State == "firing" {
+			down = true
+		}
+	}
+	if !down || !strings.Contains(sent[len(sent)-1], "Host down") {
+		t.Errorf("want host down firing, active=%+v sent=%v", a.Active(), sent)
+	}
+	if len(a.Active()) != 2 {
+		t.Errorf("want the frozen CPU alert to stay listed, got %+v", a.Active())
+	}
+}
+
+func TestLoadConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "underdog.yaml")
+	os.WriteFile(path, []byte(`
+listen: ":9999"
+api_keys: ["${TEST_UNDERDOG_KEY}"]
+alerts:
+  rules:
+    - name: Disk full
+      metric: disk.used_pct
+      op: ">"
+      threshold: 90
+      for: 5m
+`), 0o600)
+	t.Setenv("TEST_UNDERDOG_KEY", "from-env")
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":9999" || cfg.APIKeys[0] != "from-env" || cfg.Alerts.Rules[0].For != 5*time.Minute || cfg.Retention != 7*24*time.Hour {
+		t.Errorf("cfg = %+v", cfg)
+	}
+
+	os.WriteFile(path, []byte("api_keys: [k]\nalerts:\n  rules:\n    - {name: x, metric: y, op: '=>', threshold: 1}\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "op must be") {
+		t.Errorf("want bad op error, got %v", err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nlisten_on: ':1'\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil {
+		t.Error("want an error for an unknown key")
+	}
+	os.WriteFile(path, nil, 0o600)
+	t.Setenv("UNDERDOG_API_KEY", "")
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "no API keys") {
+		t.Errorf("want missing key error, got %v", err)
+	}
+}
+
+func TestLogEndpoints(t *testing.T) {
+	srv, _ := newTestServer(t, Config{})
+	now := time.Unix(1_792_000_000, 0)
+	srv.now = func() time.Time { return now }
+	h := srv.Handler()
+	auth := map[string]string{"Authorization": "Bearer secret"}
+
+	payload, _ := json.Marshal(model.LogPayload{Host: "web-1", Tags: map[string]string{"env": "prod"}, Lines: []model.LogLine{
+		{Ts: now.Add(-2 * time.Minute).UnixMilli(), Source: "laravel", Message: "[2026-10-21 12:00:00] production.ERROR: Payment declined", Attrs: map[string]string{"order": "A-1001"}},
+		{Ts: now.Add(-time.Minute).UnixMilli(), Source: "laravel", Message: "Order placed"},
+	}})
+	if rec := do(t, h, "POST", "/api/v1/logs", bytes.NewReader(payload), nil); rec.Code != 401 {
+		t.Errorf("log ingest without key = %d", rec.Code)
+	}
+	if rec := do(t, h, "POST", "/api/v1/logs", bytes.NewReader(payload), auth); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"accepted":2`) {
+		t.Fatalf("log ingest = %d %s", rec.Code, rec.Body)
+	}
+
+	otlpJSON := `{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"worker"}},{"key":"host.name","value":{"stringValue":"web-1"}}]},
+		"scopeLogs":[{"logRecords":[{"severityNumber":17,"body":{"stringValue":"job crashed"}}]}]}]}`
+	rec := do(t, h, "POST", "/v1/logs", strings.NewReader(otlpJSON), map[string]string{"Authorization": "Bearer secret", "Content-Type": "application/json"})
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "{}" {
+		t.Fatalf("otlp json = %d %s", rec.Code, rec.Body)
+	}
+	// An empty protobuf request is valid and gets an empty protobuf reply.
+	rec = do(t, h, "POST", "/v1/logs", bytes.NewReader(nil), map[string]string{"Authorization": "Bearer secret", "Content-Type": "application/x-protobuf"})
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/x-protobuf" || rec.Body.Len() != 0 {
+		t.Errorf("otlp protobuf = %d %q", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "POST", "/v1/logs", strings.NewReader("\x0a\xff"), auth); rec.Code != 400 {
+		t.Errorf("bad protobuf = %d", rec.Code)
+	}
+
+	type logsResp struct {
+		Lines []logstore.Line `json:"lines"`
+		Next  *string         `json:"next"`
+		Head  int64           `json:"head"`
+	}
+	get := func(path string) logsResp {
+		t.Helper()
+		rec := do(t, h, "GET", path, nil, nil)
+		if rec.Code != 200 {
+			t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body)
+		}
+		var r logsResp
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return r
+	}
+	all := get("/api/v1/logs?range=1h")
+	if len(all.Lines) != 3 || all.Lines[0].Message != "job crashed" || all.Lines[0].Source != "worker" || all.Next != nil {
+		t.Fatalf("all = %+v", all)
+	}
+	if r := get("/api/v1/logs?range=1h&level=error&q=declined"); len(r.Lines) != 1 || r.Lines[0].Attrs["order"] != "A-1001" {
+		t.Errorf("search = %+v", r)
+	}
+	if r := get("/api/v1/logs?range=1h&q=A-1001"); len(r.Lines) != 1 {
+		t.Errorf("attr search = %+v", r)
+	}
+	if r := get("/api/v1/logs?range=1h&q=" + url.QueryEscape("order:A-1001 env:prod")); len(r.Lines) != 1 {
+		t.Errorf("field search = %+v", r)
+	}
+	if rec := do(t, h, "GET", "/api/v1/logs?range=1h&q="+url.QueryEscape("order:>abc"), nil, nil); rec.Code != 400 || !strings.Contains(rec.Body.String(), "needs a number") {
+		t.Errorf("bad field search = %d %s", rec.Code, rec.Body)
+	}
+	if r := get("/api/v1/logs?range=1h&tag=env:prod&limit=1"); len(r.Lines) != 1 || r.Lines[0].Message != "Order placed" || r.Next == nil {
+		t.Errorf("tag filter page = %+v", r)
+	} else if r2 := get("/api/v1/logs?range=1h&tag=env:prod&limit=1&before=" + *r.Next); len(r2.Lines) != 1 || !strings.Contains(r2.Lines[0].Message, "declined") {
+		t.Errorf("second page = %+v", r2)
+	}
+	if r := get("/api/v1/logs?range=1h&after=" + strconv.FormatInt(all.Head, 10)); len(r.Lines) != 0 || r.Head != all.Head {
+		t.Errorf("tail with nothing new = %+v", r)
+	}
+
+	rec = do(t, h, "GET", "/api/v1/logs/histogram?range=10m&step=60", nil, nil)
+	var hist struct {
+		Step    int64     `json:"step"`
+		Levels  []string  `json:"levels"`
+		Buckets [][]int64 `json:"buckets"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &hist)
+	var errs int64
+	for _, b := range hist.Buckets {
+		errs += b[1+slices.Index(hist.Levels, "error")]
+	}
+	if rec.Code != 200 || hist.Step != 60 || len(hist.Buckets) < 10 || errs != 2 {
+		t.Errorf("histogram = %d %s", rec.Code, rec.Body)
+	}
+
+	rec = do(t, h, "GET", "/api/v1/logs/context?id="+strconv.FormatInt(all.Lines[1].ID, 10), nil, nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "declined") || strings.Contains(rec.Body.String(), "job crashed") {
+		t.Errorf("context = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/api/v1/logs/facets", nil, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"sources":["laravel","worker"]`) {
+		t.Errorf("facets = %d %s", rec.Code, rec.Body)
+	}
+	for _, bad := range []string{"/api/v1/logs?level=loud", "/api/v1/logs?range=soon", "/api/v1/logs?before=x", "/api/v1/logs/context", "/api/v1/logs?from=10&to=5"} {
+		if rec := do(t, h, "GET", bad, nil, nil); rec.Code != 400 {
+			t.Errorf("GET %s = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	// Removing a host removes its logs too.
+	do(t, h, "POST", "/api/v1/ingest", strings.NewReader(`{"host":"web-1","points":[{"metric":"cpu.usage_pct","value":1}]}`), auth)
+	if rec := do(t, h, "DELETE", "/api/v1/hosts/web-1", nil, nil); rec.Code != 204 {
+		t.Fatalf("delete = %d", rec.Code)
+	}
+	if r := get("/api/v1/logs?range=1h"); len(r.Lines) != 0 {
+		t.Errorf("logs after host delete = %+v", r.Lines)
+	}
+}
+
+func TestLogsConfig(t *testing.T) {
+	for in, want := range map[string]int64{"20GB": 20e9, "1.5GiB": 1610612736, "500mb": 500e6, "2048": 2048, "10 KB": 10e3} {
+		if got, err := parseSize(in); err != nil || got != want {
+			t.Errorf("parseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "big", "-1GB", "3 parsecs"} {
+		if _, err := parseSize(bad); err == nil {
+			t.Errorf("parseSize(%q) accepted", bad)
+		}
+	}
+	cfg := Config{DB: "/data/underdog.db"}
+	if cfg.LogsDir() != "/data/underdog-logs" {
+		t.Errorf("LogsDir = %q", cfg.LogsDir())
+	}
+	path := filepath.Join(t.TempDir(), "u.yaml")
+	os.WriteFile(path, []byte("api_keys: [k]\nretention: 72h\nlogs: {max_size: 5GB}\n"), 0o600)
+	got, err := LoadConfig(path)
+	if err != nil || got.Logs.Retention != 72*time.Hour || got.Logs.MaxBytes != 5e9 || got.Logs.Redactor() == nil {
+		t.Errorf("logs config = %+v, %v", got.Logs, err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nlogs: {redact: off}\n"), 0o600)
+	if got, err := LoadConfig(path); err != nil || got.Logs.Redactor() != nil {
+		t.Errorf("redact off = %+v, %v", got.Logs, err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nlogs: {redact: maybe}\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil {
+		t.Error("logs.redact: maybe accepted")
+	}
+}

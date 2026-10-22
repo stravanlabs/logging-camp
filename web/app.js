@@ -1,0 +1,1652 @@
+// underdog dashboard. Plain JS, no build step, no dependencies.
+'use strict';
+
+// ---------- small helpers ----------
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+// h builds a DOM element. Children that are strings become text nodes, so
+// data from the API is never parsed as HTML.
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  setAttrs(el, attrs);
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+
+// fill replaces an element's children, skipping null and false like h does.
+function fill(el, ...kids) {
+  el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+}
+
+function s(tag, attrs) {
+  const el = document.createElementNS(SVGNS, tag);
+  setAttrs(el, attrs);
+  return el;
+}
+
+function setAttrs(el, attrs) {
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.setAttribute('class', v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+}
+
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem('underdog.' + key);
+    localStorage.setItem('underdog.' + key, value);
+  } catch { /* private mode or blocked storage: fine, just don't remember */ }
+  return null;
+}
+
+class HTTPError extends Error {}
+
+async function api(path, opts) {
+  const res = await fetch(path, { headers: { Accept: 'application/json' }, ...opts });
+  if (res.status === 204) return null;
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new HTTPError(body.error || res.statusText), { status: res.status });
+  return body;
+}
+
+function q(params) {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (Array.isArray(v)) v.forEach((x) => u.append(k, x));
+    else if (v != null && v !== '') u.set(k, v);
+  }
+  return u.toString();
+}
+
+// ---------- formatting ----------
+
+function unitFor(metric) {
+  if (/_pct$/.test(metric)) return 'pct';
+  if (/_bytes_per_s$/.test(metric)) return 'bps';
+  if (/_bytes$/.test(metric)) return 'bytes';
+  if (/_seconds$/.test(metric)) return 'secs';
+  return 'num';
+}
+
+const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+
+function trim(n, digits) {
+  return n.toFixed(digits).replace(/\.0+$|(\.\d*?)0+$/, '$1');
+}
+
+function fmt(v, unit) {
+  if (v == null || Number.isNaN(v)) return '–';
+  switch (unit) {
+    case 'pct': return trim(v, Math.abs(v) >= 10 ? 0 : 1) + '%';
+    case 'bytes': return fmtBytes(v);
+    case 'bps': return fmtBytes(v) + '/s';
+    case 'secs': return fmtDuration(v);
+    default: return compact(v);
+  }
+}
+
+function fmtBytes(v) {
+  const a = Math.abs(v);
+  let k = 0;
+  while (a >= Math.pow(1024, k + 1) && k < BYTE_UNITS.length - 1) k++;
+  const n = v / Math.pow(1024, k);
+  return trim(n, Math.abs(n) >= 100 || k === 0 ? 0 : 1) + ' ' + BYTE_UNITS[k];
+}
+
+function compact(v) {
+  const a = Math.abs(v);
+  if (a >= 1e9) return trim(v / 1e9, 1) + 'B';
+  if (a >= 1e6) return trim(v / 1e6, 1) + 'M';
+  if (a >= 1e4) return trim(v / 1e3, 1) + 'K';
+  if (a >= 100) return trim(v, 0);
+  return trim(v, 2);
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const d = Math.floor(sec / 86400), hr = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return `${d}d ${hr}h`;
+  if (hr) return `${hr}h ${m}m`;
+  if (m) return `${m}m`;
+  return `${sec}s`;
+}
+
+function ago(ts) {
+  const d = Date.now() / 1000 - ts;
+  return d < 5 ? 'just now' : fmtDuration(d) + ' ago';
+}
+
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+const dayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const fullFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// ---------- icons ----------
+
+function icon(name) {
+  const paths = {
+    up: '<circle cx="6" cy="6" r="5" fill="currentColor"/>',
+    down: '<path d="M6 1 11.2 10.5H.8Z" fill="currentColor"/>',
+    pending: '<circle cx="6" cy="6" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="6" r="1.6" fill="currentColor"/>',
+    firing: '<path d="M6 1 11.2 10.5H.8Z" fill="currentColor"/>',
+    sun: '<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.4 1.4M11.6 11.6 13 13M3 13l1.4-1.4M11.6 4.4 13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>',
+    moon: '<path d="M13.5 9.6A5.7 5.7 0 0 1 6.4 2.5a5.7 5.7 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>',
+  };
+  const vb = name === 'sun' || name === 'moon' ? '0 0 16 16' : '0 0 12 12';
+  const el = document.createElementNS(SVGNS, 'svg');
+  el.setAttribute('viewBox', vb);
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = paths[name]; // static markup above, never data
+  return el;
+}
+
+function status(kind, label) {
+  return h('span', { class: 'status ' + kind }, icon(kind), label);
+}
+
+// ---------- scales ----------
+
+function niceStep(span, count) {
+  const raw = span / Math.max(1, count);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / mag;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+}
+
+// yTicks returns clean tick values from 0 (or the data minimum, if
+// negative) to a rounded maximum. Byte axes step in powers of 1024.
+function yTicks(min, max, unit, count) {
+  min = Math.min(0, min);
+  if (max <= min) max = min + (unit === 'pct' ? 1 : 1);
+  let scale = 1;
+  if (unit === 'bytes' || unit === 'bps') {
+    while (max / scale >= 1024) scale *= 1024;
+  }
+  const step = niceStep((max - min) / scale, count) * scale;
+  let top = Math.ceil(max / step) * step;
+  if (unit === 'pct' && top > 100 && max <= 100) top = 100;
+  const ticks = [];
+  for (let v = Math.floor(min / step) * step; v <= top + step / 1e6; v += step) ticks.push(v);
+  return { ticks, lo: ticks[0], hi: top };
+}
+
+const TIME_STEPS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
+
+function xTicks(from, to, width, fmt = timeFmt) {
+  const want = Math.max(2, Math.floor(width / 90));
+  const iv = TIME_STEPS.find((st) => (to - from) / st <= want) || 604800;
+  // Align to local wall-clock boundaries, not UTC ones.
+  const off = new Date(from * 1000).getTimezoneOffset() * 60;
+  const ticks = [];
+  for (let t = Math.ceil((from - off) / iv) * iv + off; t <= to; t += iv) ticks.push(t);
+  const label = (t) => {
+    const d = new Date(t * 1000);
+    if (iv >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0 && to - from > 86400)) return dayFmt.format(d);
+    return fmt.format(d);
+  };
+  return ticks.map((t) => ({ t, label: label(t) }));
+}
+
+// ---------- line chart ----------
+
+const SLOTS = 8;
+
+// LineChart draws time series as SVG with a crosshair tooltip. Colors
+// follow the series key, so a series keeps its color across refreshes and
+// when others are toggled off.
+class LineChart {
+  constructor(parent, { unit = 'num', height = 180, legend = true } = {}) {
+    this.unit = unit;
+    this.height = height;
+    this.showLegend = legend;
+    this.series = [];
+    this.hidden = new Set();
+    this.slots = new Map();
+    this.overflow = 0;
+    this.range = null;
+    this.hoverIdx = null;
+
+    this.el = h('div', { class: 'chart', tabindex: '0', role: 'img' });
+    this.svg = s('svg', { height: this.height });
+    this.tip = h('div', { class: 'tip', role: 'presentation' });
+    this.el.append(this.svg, this.tip);
+    this.legendEl = h('table', { class: 'legend' });
+    this.noteEl = h('p', { class: 'note' });
+    parent.append(this.el);
+    if (legend) parent.append(this.legendEl);
+    parent.append(this.noteEl);
+
+    this.ro = new ResizeObserver(() => this.render());
+    this.ro.observe(this.el);
+    this.el.addEventListener('pointermove', (e) => this.hover(e.clientX));
+    this.el.addEventListener('pointerleave', () => this.unhover());
+    this.el.addEventListener('blur', () => this.unhover());
+    this.el.addEventListener('keydown', (e) => this.key(e));
+  }
+
+  destroy() { this.ro.disconnect(); }
+
+  // series: [{ key, label, points: [[ts, value], ...] }]
+  setData(series, range) {
+    this.range = range;
+    // Keep at most eight lines; colors are never cycled. The busiest series
+    // win, and the rest are reported under the chart.
+    const ranked = [...series].sort((a, b) => peak(b) - peak(a));
+    const shown = ranked.slice(0, SLOTS);
+    this.overflow = ranked.length - shown.length;
+    const shownKeys = new Set(shown.map((x) => x.key));
+    for (const [k] of this.slots) if (!shownKeys.has(k)) this.slots.delete(k);
+    const used = new Set(this.slots.values());
+    for (const x of series) {
+      if (!shownKeys.has(x.key) || this.slots.has(x.key)) continue;
+      let slot = 1;
+      while (used.has(slot)) slot++;
+      this.slots.set(x.key, slot);
+      used.add(slot);
+    }
+    // Draw in the caller's order so legends read predictably.
+    this.series = series.filter((x) => shownKeys.has(x.key)).map((x) => {
+      const pts = x.points;
+      const vals = pts.map((p) => p[1]);
+      return {
+        ...x,
+        color: `var(--s${this.slots.get(x.key)})`,
+        byTs: new Map(pts),
+        last: vals.length ? vals[vals.length - 1] : null,
+        avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
+        max: vals.length ? Math.max(...vals) : null,
+      };
+    });
+    const ts = new Set();
+    for (const x of this.series) for (const p of x.points) ts.add(p[0]);
+    this.times = [...ts].sort((a, b) => a - b);
+    this.render();
+    this.renderLegend();
+    this.noteEl.textContent = this.overflow > 0 ? `${this.overflow} more series not shown. Narrow the query in Explore.` : '';
+    this.noteEl.hidden = this.overflow <= 0;
+  }
+
+  visible() { return this.series.filter((x) => !this.hidden.has(x.key)); }
+
+  render() {
+    const w = this.el.clientWidth;
+    if (!w || !this.range) return;
+    const { from, to, step } = this.range;
+    const H = this.height;
+    const vis = this.visible();
+    let lo = Infinity, hi = -Infinity;
+    for (const x of vis) for (const [, v] of x.points) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (lo === Infinity) { lo = 0; hi = this.unit === 'pct' ? 100 : 1; }
+    const yt = yTicks(lo, hi, this.unit, H < 140 ? 2 : 4);
+    const labels = yt.ticks.map((v) => fmt(v, this.unit));
+    const left = Math.max(28, Math.max(...labels.map((l) => l.length)) * 6.4 + 10);
+    const right = 8, top = 8, bottom = 22;
+    const pw = Math.max(10, w - left - right), ph = H - top - bottom;
+    const x = (t) => left + ((t - from) / (to - from)) * pw;
+    const y = (v) => top + ph - ((v - yt.lo) / (yt.hi - yt.lo || 1)) * ph;
+    this.geom = { x, y, left, pw, from, to };
+
+    const svg = this.svg;
+    svg.replaceChildren();
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', H);
+
+    const grid = s('g', { class: 'grid' });
+    yt.ticks.forEach((v, i) => {
+      const yy = Math.round(y(v)) + 0.5;
+      if (v !== 0) grid.append(s('line', { x1: left, x2: left + pw, y1: yy, y2: yy }));
+      const t = s('text', { x: left - 8, y: yy + 3.5, 'text-anchor': 'end' });
+      t.textContent = labels[i];
+      svg.append(t);
+    });
+    svg.append(grid);
+    const base = Math.round(y(Math.max(yt.lo, 0))) + 0.5;
+    svg.append(s('line', { class: 'baseline', x1: left, x2: left + pw, y1: base, y2: base }));
+
+    for (const tk of xTicks(from, to, pw)) {
+      // Drop a label that would hang past either end of the plot.
+      const half = tk.label.length * 3.2;
+      if (x(tk.t) - half < left - 4 || x(tk.t) + half > left + pw + right) continue;
+      const t = s('text', { x: x(tk.t), y: H - 6, 'text-anchor': 'middle' });
+      t.textContent = tk.label;
+      svg.append(t);
+    }
+
+    if (!vis.length || !this.times.length) {
+      const t = s('text', { class: 'empty', x: left + pw / 2, y: top + ph / 2, 'text-anchor': 'middle' });
+      t.textContent = this.series.length ? 'All series hidden' : 'No data in this range';
+      svg.append(t);
+    }
+
+    // A gap longer than a few buckets is missing data; break the line.
+    const gap = step * 2.5;
+    for (const sr of vis) {
+      let d = '', prev = null;
+      for (const [t, v] of sr.points) {
+        d += (prev == null || t - prev > gap ? 'M' : 'L') + x(t).toFixed(1) + ' ' + y(v).toFixed(1);
+        prev = t;
+      }
+      if (vis.length === 1 && sr.points.length > 1) {
+        // A single series gets a faint wash down to the baseline.
+        let area = '', start = null, last = null;
+        const flush = () => { if (start != null) area += `L${x(last).toFixed(1)} ${base}L${x(start).toFixed(1)} ${base}Z`; };
+        for (const [t, v] of sr.points) {
+          if (last == null || t - last > gap) { flush(); area += `M${x(t).toFixed(1)} ${base}`; start = t; }
+          area += `L${x(t).toFixed(1)} ${y(v).toFixed(1)}`;
+          last = t;
+        }
+        flush();
+        svg.append(s('path', { class: 'area', d: area, fill: sr.color }));
+      }
+      svg.append(s('path', { class: 'line', d, stroke: sr.color }));
+    }
+
+    this.cross = s('line', { class: 'cross', y1: top, y2: top + ph, visibility: 'hidden' });
+    this.dots = s('g');
+    svg.append(this.cross, this.dots);
+    this.el.setAttribute('aria-label', this.describe());
+    if (this.hoverIdx != null) this.showIdx(this.hoverIdx);
+  }
+
+  describe() {
+    if (!this.series.length) return 'Chart with no data';
+    return 'Chart: ' + this.series.map((x) => `${x.label} now ${fmt(x.last, this.unit)}`).join('; ');
+  }
+
+  hover(clientX) {
+    if (!this.geom || !this.times.length) return;
+    const r = this.el.getBoundingClientRect();
+    const { left, pw, from, to } = this.geom;
+    const t = from + ((clientX - r.left - left) / pw) * (to - from);
+    let best = 0;
+    for (let i = 1; i < this.times.length; i++) {
+      if (Math.abs(this.times[i] - t) < Math.abs(this.times[best] - t)) best = i;
+    }
+    this.showIdx(best);
+  }
+
+  key(e) {
+    if (!this.times.length) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const i = this.hoverIdx ?? this.times.length - 1;
+      this.showIdx(Math.max(0, Math.min(this.times.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1))));
+    } else if (e.key === 'Escape') this.unhover();
+  }
+
+  showIdx(i) {
+    this.hoverIdx = i;
+    const t = this.times[i];
+    if (t == null || !this.geom) return;
+    const { x, y } = this.geom;
+    const xx = Math.round(x(t)) + 0.5;
+    this.cross.setAttribute('x1', xx);
+    this.cross.setAttribute('x2', xx);
+    this.cross.setAttribute('visibility', 'visible');
+    this.dots.replaceChildren();
+    const rows = [];
+    for (const sr of this.visible()) {
+      const v = sr.byTs.get(t);
+      if (v == null) continue;
+      this.dots.append(s('circle', { class: 'dot', cx: xx, cy: y(v), r: 4, fill: sr.color }));
+      rows.push([v, sr]);
+    }
+    rows.sort((a, b) => b[0] - a[0]);
+    this.tip.replaceChildren(
+      h('div', { class: 't' }, fullFmt.format(new Date(t * 1000))),
+      ...rows.map(([v, sr]) => h('div', { class: 'row' },
+        h('i', { class: 'key', style: `background:${sr.color}` }),
+        h('b', null, fmt(v, this.unit)),
+        h('span', null, sr.label))),
+    );
+    if (!rows.length) this.tip.append(h('div', { class: 'row' }, h('span', null, 'No value')));
+    this.tip.style.display = 'block';
+    const tw = this.tip.offsetWidth;
+    const W = this.el.clientWidth;
+    let lx = xx + 14;
+    if (lx + tw > W) lx = xx - 14 - tw;
+    this.tip.style.left = Math.max(0, lx) + 'px';
+    this.tip.style.top = '4px';
+  }
+
+  unhover() {
+    this.hoverIdx = null;
+    this.tip.style.display = 'none';
+    if (this.cross) this.cross.setAttribute('visibility', 'hidden');
+    if (this.dots) this.dots.replaceChildren();
+  }
+
+  renderLegend() {
+    if (!this.showLegend) return;
+    const multi = this.series.length > 1;
+    this.legendEl.hidden = !this.series.length;
+    const head = h('tr', null, h('th', null, multi ? 'Series' : ''), h('th', null, 'Now'), h('th', null, 'Avg'), h('th', null, 'Max'));
+    const rows = this.series.map((sr) => {
+      const off = this.hidden.has(sr.key);
+      const tr = h('tr', {
+        class: 'series' + (off ? ' off' : ''),
+        tabindex: multi ? '0' : null,
+        'aria-pressed': multi ? String(!off) : null,
+        title: multi ? 'Show or hide this series' : null,
+      },
+      h('td', null, h('span', { class: 'name' }, h('i', { class: 'key', style: `background:${sr.color}` }), h('span', null, sr.label))),
+      h('td', null, fmt(sr.last, this.unit)),
+      h('td', null, fmt(sr.avg, this.unit)),
+      h('td', null, fmt(sr.max, this.unit)));
+      if (multi) {
+        const toggle = () => {
+          if (this.hidden.has(sr.key)) this.hidden.delete(sr.key); else this.hidden.add(sr.key);
+          this.render();
+          this.renderLegend();
+        };
+        tr.addEventListener('click', toggle);
+        tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+      }
+      return tr;
+    });
+    this.legendEl.replaceChildren(h('thead', null, head), h('tbody', null, rows));
+  }
+}
+
+function peak(x) {
+  let m = -Infinity;
+  for (const p of x.points) if (p[1] > m) m = p[1];
+  return m;
+}
+
+function sparkline(points, span = 3600, width = 96, height = 24) {
+  const svg = s('svg', { class: 'spark', width, height, viewBox: `0 0 ${width} ${height}`, 'aria-hidden': 'true' });
+  if (!points || points.length < 2) return svg;
+  const t1 = Date.now() / 1000, t0 = t1 - span;
+  const hi = Math.max(10, ...points.map((p) => p[1]));
+  const x = (t) => 2 + (Math.max(0, t - t0) / span) * (width - 6);
+  const y = (v) => height - 3 - (v / hi) * (height - 6);
+  svg.append(s('path', { d: points.map((p, i) => (i ? 'L' : 'M') + x(p[0]).toFixed(1) + ' ' + y(p[1]).toFixed(1)).join('') }));
+  const last = points[points.length - 1];
+  svg.append(s('circle', { cx: x(last[0]), cy: y(last[1]), r: 2.5 }));
+  return svg;
+}
+
+function meter(v, unit = 'pct', warn = 80, crit = 90) {
+  if (v == null) return h('span', { class: 'muted' }, '–');
+  const sev = v >= crit ? 'critical' : v >= warn ? 'warning' : '';
+  return h('div', { class: 'meter' },
+    h('div', { class: 'track' }, h('div', { class: 'fill ' + sev, style: `width:${Math.min(100, Math.max(0, v))}%` })),
+    h('span', { class: 'v' }, fmt(v, unit)));
+}
+
+// ---------- app shell ----------
+
+const RANGES = [['1h', 3600], ['6h', 21600], ['24h', 86400], ['7d', 604800]];
+const app = {
+  range: RANGES.some((r) => r[0] === store('range')) ? store('range') : '1h',
+  paused: false,
+  view: null,
+  lastUpdate: null,
+};
+
+function rangeSeconds() { return RANGES.find((r) => r[0] === app.range)[1]; }
+
+function rangePicker(onChange) {
+  const wrap = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range' });
+  for (const [label] of RANGES) {
+    wrap.append(h('button', {
+      type: 'button', 'aria-pressed': String(label === app.range),
+      onclick: () => {
+        app.range = label;
+        store('range', label);
+        wrap.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === label)));
+        onChange();
+      },
+    }, label));
+  }
+  return wrap;
+}
+
+function setNav(name) {
+  document.querySelectorAll('.nav a').forEach((a) => {
+    if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+}
+
+function banner(main, err) {
+  let b = main.querySelector(':scope > .banner');
+  if (!err) { b?.remove(); return; }
+  if (!b) { b = h('div', { class: 'banner', role: 'alert' }); main.prepend(b); }
+  b.textContent = err instanceof HTTPError ? err.message : 'Can’t reach the underdog server. Showing the last data received.';
+}
+
+function markUpdated() {
+  app.lastUpdate = new Date();
+  document.querySelector('.live .when').textContent = 'Updated ' + timeFmt.format(app.lastUpdate);
+}
+
+async function route() {
+  app.view?.destroy?.();
+  const main = document.getElementById('view');
+  const toolbar = document.getElementById('toolbar');
+  main.replaceChildren();
+  toolbar.replaceChildren();
+  toolbar.className = 'toolbar';
+  const hash = location.hash.replace(/^#/, '') || '/';
+  const [path, query] = hash.split('?');
+  const params = new URLSearchParams(query || '');
+  let view;
+  if (path.startsWith('/host/')) view = hostView(decodeURIComponent(path.slice(6)), main, toolbar);
+  else if (path === '/explore') view = exploreView(params, main, toolbar);
+  else if (path === '/alerts') view = alertsView(main, toolbar);
+  else if (path === '/logs') view = logsView(params, main, toolbar);
+  else view = hostsView(main, toolbar);
+  app.view = view;
+  setNav(view.nav);
+  await refresh();
+}
+
+async function refresh() {
+  const main = document.getElementById('view');
+  const view = app.view;
+  if (!view) return;
+  main.classList.add('loading');
+  try {
+    await view.refresh();
+    if (view !== app.view) return;
+    banner(main, null);
+    markUpdated();
+  } catch (err) {
+    if (view === app.view) banner(main, err);
+  } finally {
+    main.classList.remove('loading');
+  }
+}
+
+// ---------- views ----------
+
+function hostsView(main, toolbar) {
+  document.title = 'Hosts · underdog';
+  let filter = '';
+  let last = null;
+  const search = h('input', {
+    class: 'search', type: 'search', placeholder: 'Filter by name, tag or OS', 'aria-label': 'Filter hosts',
+    oninput: (e) => { filter = e.target.value.trim().toLowerCase(); if (last) draw(...last); },
+  });
+  toolbar.append(h('label', { class: 'field' }, search));
+
+  const tiles = h('div', { class: 'tiles' });
+  const body = h('div');
+  main.append(tiles, body);
+
+  function tile(label, value, kind) {
+    return h('div', { class: 'card tile' }, h('div', { class: 'label' }, label),
+      h('div', { class: 'value' }, kind ? h('span', { class: 'status ' + kind }, icon(kind)) : null, value));
+  }
+
+  function draw(hosts, spark, firing) {
+    const up = hosts.filter((x) => x.status === 'up').length;
+    tiles.replaceChildren(
+      tile('Hosts', hosts.length),
+      tile('Up', up, up ? 'up' : null),
+      tile('Down', hosts.length - up, hosts.length - up ? 'down' : null),
+      tile('Firing alerts', firing, firing ? 'firing' : null),
+    );
+    if (!hosts.length) {
+      body.replaceChildren(h('div', { class: 'card empty-state' },
+        h('h2', null, 'No hosts yet'),
+        h('p', null, 'Run the agent on a server and it shows up here within ten seconds.'),
+        h('pre', null, `underdog agent \\\n  --server ${location.origin} \\\n  --api-key $UNDERDOG_API_KEY`)));
+      return;
+    }
+
+    const shown = hosts.filter((x) => !filter || [x.name, x.meta.os, ...Object.entries(x.tags || {}).map(([k, v]) => `${k}:${v}`)]
+      .join(' ').toLowerCase().includes(filter));
+    const rows = shown.map((x) => {
+      const go = () => { location.hash = '#/host/' + encodeURIComponent(x.name); };
+      const cpus = x.meta.cpus || 0;
+      const load = x.stats['load.1'];
+      return h('tr', { onclick: go },
+        h('td', null, x.status === 'up' ? status('up', 'Up') : status('down', 'Down')),
+        h('td', null,
+          h('a', { class: 'hostname', href: '#/host/' + encodeURIComponent(x.name), onclick: (e) => e.stopPropagation() }, x.name),
+          h('div', { class: 'os' }, x.meta.os || '')),
+        h('td', null, h('span', { class: 'chips' }, Object.entries(x.tags || {}).map(([k, v]) => h('span', { class: 'chip' }, `${k}:${v}`)))),
+        h('td', null, meter(x.stats['cpu.usage_pct'])),
+        h('td', null, meter(x.stats['mem.used_pct'])),
+        h('td', null, meter(x.stats['disk.used_pct'], 'pct', 80, 90)),
+        h('td', { class: 'num' }, load == null ? '–' : fmt(load, 'num'), cpus ? h('span', { class: 'muted' }, ` / ${cpus} cores`) : null),
+        h('td', null, sparkline(spark.get(x.name))),
+        h('td', null, x.alerts ? status('firing', `${x.alerts} firing`) : h('span', { class: 'muted' }, 'None')),
+        h('td', { class: 'muted' }, ago(x.last_seen)));
+    });
+    body.replaceChildren(h('div', { class: 'card table-wrap' },
+      h('table', { class: 'hosts' },
+        h('thead', null, h('tr', null, ['Status', 'Host', 'Tags', 'CPU', 'Memory', 'Disk (fullest)', 'Load', 'CPU, last hour', 'Alerts', 'Last seen'].map((t) => h('th', null, t)))),
+        h('tbody', null, rows.length ? rows : h('tr', null, h('td', { colspan: 10, class: 'muted' }, 'No hosts match the filter.'))))));
+  }
+
+  return {
+    nav: 'hosts',
+    async refresh() {
+      const [hosts, cpu] = await Promise.all([
+        api('/api/v1/hosts'),
+        api('/api/v1/query?' + q({ metric: 'cpu.usage_pct', range: '1h', step: 60 })),
+      ]);
+      const spark = new Map(cpu.series.map((x) => [x.group.host, x.points]));
+      const firing = hosts.reduce((n, x) => n + x.alerts, 0);
+      last = [hosts, spark, firing];
+      draw(...last);
+    },
+  };
+}
+
+// Panels on the host page. label(series) names each line.
+const HOST_PANELS = [
+  { title: 'CPU', unit: 'pct', lines: [
+    ['cpu.usage_pct', () => 'Total'], ['cpu.user_pct', () => 'User'], ['cpu.system_pct', () => 'System'],
+    ['cpu.iowait_pct', () => 'I/O wait'], ['cpu.steal_pct', () => 'Steal']] },
+  { title: 'Load average', unit: 'num', lines: [['load.1', () => '1 min'], ['load.5', () => '5 min'], ['load.15', () => '15 min']] },
+  { title: 'Memory and swap used', unit: 'pct', lines: [['mem.used_pct', () => 'Memory'], ['swap.used_pct', () => 'Swap']] },
+  { title: 'Disk space used', unit: 'pct', lines: [['disk.used_pct', (g) => g.mount]] },
+  { title: 'Disk throughput', unit: 'bps', lines: [
+    ['diskio.read_bytes_per_s', (g) => g.device + ' read'], ['diskio.write_bytes_per_s', (g) => g.device + ' write']] },
+  { title: 'Network', unit: 'bps', lines: [
+    ['net.rx_bytes_per_s', (g) => g.iface + ' in'], ['net.tx_bytes_per_s', (g) => g.iface + ' out']] },
+];
+
+function hostView(name, main, toolbar) {
+  document.title = name + ' · underdog';
+  toolbar.append(rangePicker(() => refresh()));
+  const head = h('div', { class: 'card host-head' });
+  const grid = h('div', { class: 'panels' });
+  main.append(h('a', { class: 'crumb', href: '#/' }, '← All hosts'), h('div', { style: 'height:8px' }), head, grid);
+
+  const panels = HOST_PANELS.map((p) => {
+    const nowEl = h('div', { class: 'now' });
+    const card = h('section', { class: 'card panel' },
+      h('div', { class: 'head' }, h('div', null, h('h3', null, p.title)), nowEl));
+    grid.append(card);
+    return { ...p, card, nowEl, chart: new LineChart(card, { unit: p.unit }) };
+  });
+
+  let armed = null;
+  const remove = h('button', {
+    class: 'btn danger', type: 'button',
+    onclick: async () => {
+      if (!remove.hasAttribute('data-armed')) {
+        remove.setAttribute('data-armed', '');
+        remove.textContent = 'Click again to remove';
+        armed = setTimeout(() => { remove.removeAttribute('data-armed'); remove.textContent = 'Remove host'; }, 4000);
+        return;
+      }
+      clearTimeout(armed);
+      try {
+        await api('/api/v1/hosts/' + encodeURIComponent(name), { method: 'DELETE' });
+        location.hash = '#/';
+      } catch (err) { banner(main, err); }
+    },
+  }, 'Remove host');
+
+  function drawHead(x) {
+    const m = x.meta || {};
+    fill(head,
+      h('div', null, h('h1', null, x.name)),
+      x.status === 'up' ? status('up', 'Up') : status('down', `Down, last seen ${ago(x.last_seen)}`),
+      x.alerts ? h('a', { href: '#/alerts' }, status('firing', `${x.alerts} firing`)) : null,
+      h('div', { class: 'meta' },
+        m.os ? h('span', null, m.os) : null,
+        m.kernel ? h('span', null, 'Kernel ', h('span', { class: 'mono' }, m.kernel)) : null,
+        m.cpus ? h('span', null, `${m.cpus} cores`) : null,
+        m.uptime_seconds ? h('span', null, 'Up ' + fmtDuration(m.uptime_seconds)) : null,
+        m.agent_version ? h('span', null, 'Agent ' + m.agent_version) : null),
+      h('span', { class: 'chips' }, Object.entries(x.tags || {}).map(([k, v]) => h('span', { class: 'chip' }, `${k}:${v}`))),
+      h('div', { class: 'grow' }),
+      h('a', { class: 'btn', href: '#/logs?host=' + encodeURIComponent(x.name) }, 'Logs'),
+      remove);
+  }
+
+  return {
+    nav: 'hosts',
+    destroy() { panels.forEach((p) => p.chart.destroy()); clearTimeout(armed); },
+    async refresh() {
+      const secs = rangeSeconds();
+      const hostP = api('/api/v1/hosts/' + encodeURIComponent(name));
+      const results = await Promise.all(panels.map((p) => Promise.all(p.lines.map(([metric]) =>
+        api('/api/v1/query?' + q({ metric, host: name, range: secs + 's' }))))));
+      let x;
+      try { x = await hostP; } catch (err) {
+        if (err instanceof HTTPError) {
+          head.replaceChildren(h('div', null, h('h1', null, name), h('p', { class: 'muted' }, 'This host isn’t reporting to underdog.')));
+          grid.replaceChildren();
+          return;
+        }
+        throw err;
+      }
+      drawHead(x);
+      panels.forEach((p, i) => {
+        const series = [];
+        let range = null;
+        results[i].forEach((res, j) => {
+          range = range || res;
+          const label = p.lines[j][1];
+          for (const sr of res.series) {
+            series.push({ key: p.lines[j][0] + '|' + JSON.stringify(sr.group), label: label(sr.group), points: sr.points });
+          }
+        });
+        p.chart.setData(series, { from: range.from, to: range.to, step: range.step });
+        const first = p.chart.series[0];
+        p.nowEl.textContent = first && first.last != null ? fmt(first.last, p.unit) : '';
+        p.nowEl.title = first ? first.label + ', latest' : '';
+      });
+    },
+  };
+}
+
+function exploreView(params, main, toolbar) {
+  document.title = 'Explore · underdog';
+  const state = {
+    metric: params.get('metric') || 'cpu.usage_pct',
+    host: params.get('host') || '',
+    tag: params.get('tag') || '',
+    agg: params.get('agg') || 'avg',
+    by: params.get('by') ?? 'host',
+  };
+  const list = h('datalist', { id: 'metric-list' });
+  const metricIn = h('input', { list: 'metric-list', value: state.metric, 'aria-label': 'Metric', style: 'width:240px', spellcheck: 'false' });
+  const hostIn = h('input', { value: state.host, placeholder: 'all, or web-*', 'aria-label': 'Host filter', style: 'width:150px', spellcheck: 'false' });
+  const tagIn = h('input', { value: state.tag, placeholder: 'key:value', 'aria-label': 'Tag filter', style: 'width:150px', spellcheck: 'false' });
+  const aggSel = h('select', { 'aria-label': 'Aggregation' }, ['avg', 'max', 'min', 'sum'].map((a) => h('option', { value: a, selected: a === state.agg }, a)));
+  const bySel = h('select', { 'aria-label': 'Group by' });
+
+  function syncBy(tagKeys) {
+    const opts = [['', 'Each series'], ['host', 'Host'], ...tagKeys.map((k) => [k, k]), ['all', 'Everything']];
+    if (!opts.some(([v]) => v === state.by)) opts.push([state.by, state.by]);
+    bySel.replaceChildren(...opts.map(([v, l]) => h('option', { value: v, selected: v === state.by }, l)));
+  }
+
+  const apply = () => {
+    Object.assign(state, { metric: metricIn.value.trim(), host: hostIn.value.trim(), tag: tagIn.value.trim(), agg: aggSel.value, by: bySel.value });
+    history.replaceState(null, '', '#/explore?' + q(state));
+    refresh();
+  };
+  for (const el of [metricIn, hostIn, tagIn]) el.addEventListener('change', apply);
+  aggSel.addEventListener('change', apply);
+  bySel.addEventListener('change', apply);
+
+  toolbar.append(
+    rangePicker(() => refresh()),
+    h('label', { class: 'field' }, 'Metric', metricIn, list),
+    h('label', { class: 'field' }, 'Host', hostIn),
+    h('label', { class: 'field' }, 'Tag', tagIn),
+    h('label', { class: 'field' }, 'Aggregate', aggSel),
+    h('label', { class: 'field' }, 'Group by', bySel));
+
+  const title = h('h3');
+  const sub = h('div', { class: 'sub' });
+  const card = h('section', { class: 'card panel wide' }, h('div', { class: 'head' }, h('div', null, title, sub)));
+  main.append(card);
+  let chart = null;
+  let metrics = [];
+
+  return {
+    nav: 'explore',
+    destroy() { chart?.destroy(); },
+    async refresh() {
+      if (!metrics.length) {
+        metrics = await api('/api/v1/metrics');
+        list.replaceChildren(...metrics.map((m) => h('option', { value: m.name })));
+      }
+      const info = metrics.find((m) => m.name === state.metric);
+      syncBy(info?.tag_keys || []);
+      const unit = unitFor(state.metric);
+      if (!chart || chart.unit !== unit) {
+        chart?.destroy();
+        card.querySelectorAll('.chart, .legend, .note').forEach((el) => el.remove());
+        chart = new LineChart(card, { unit, height: 320 });
+      }
+      title.textContent = state.metric || 'Pick a metric';
+      if (!state.metric) return;
+      const res = await api('/api/v1/query?' + q({
+        metric: state.metric, host: state.host, tag: state.tag || null, agg: state.agg, range: rangeSeconds() + 's',
+        by: state.by === '' ? null : state.by,
+      }));
+      sub.textContent = `${state.agg} per ${fmtDuration(res.step)}` + (info ? ` · ${info.series} series reporting` : ' · no series with this name yet');
+      chart.setData(res.series.map((sr) => {
+        const label = Object.entries(sr.group).map(([k, v]) => (k === 'host' ? v : `${k}:${v}`)).join(' · ') || state.metric;
+        return { key: JSON.stringify(sr.group), label, points: sr.points };
+      }), res);
+    },
+  };
+}
+
+function alertsView(main) {
+  document.title = 'Alerts · underdog';
+  const body = h('div');
+  main.append(body);
+  return {
+    nav: 'alerts',
+    async refresh() {
+      const a = await api('/api/v1/alerts');
+      const active = a.active.length
+        ? h('ul', { class: 'card list' }, a.active.map((x) => {
+          const tags = Object.entries(x.tags || {}).map(([k, v]) => `${k}:${v}`).join(', ');
+          const detail = x.rule === 'Host down'
+            ? `No data for ${fmtDuration(x.value)}`
+            : `${x.metric} is ${fmt(x.value, unitFor(x.metric))} (${x.op} ${fmt(x.threshold, unitFor(x.metric))})`;
+          return h('li', null,
+            x.state === 'firing' ? status('firing', 'Firing') : status('pending', 'Pending'),
+            h('span', { class: 'what' }, x.rule),
+            h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host),
+            tags ? h('span', { class: 'chip' }, tags) : null,
+            h('span', { class: 'muted' }, detail),
+            h('span', { class: 'grow' }),
+            h('span', { class: 'muted' }, 'for ' + fmtDuration(Date.now() / 1000 - x.since)));
+        }))
+        : h('div', { class: 'card empty-state' }, h('h2', null, 'All quiet'), h('p', null, 'Nothing is firing or pending.'));
+
+      const rules = h('div', { class: 'card table-wrap' }, h('table', { class: 'rules' },
+        h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Scope'].map((t) => h('th', null, t)))),
+        h('tbody', null,
+          h('tr', null, h('td', null, 'Host down'), h('td', { class: 'muted' }, `No data for longer than ${a.host_down_after}`), h('td', null, '–'), h('td', { class: 'muted' }, 'All hosts')),
+          a.rules.map((r) => h('tr', null,
+            h('td', null, r.name),
+            h('td', null, h('span', { class: 'mono' }, `${r.metric} ${r.op} ${r.threshold}`)),
+            h('td', null, r.for ? fmtDuration(r.for / 1e9) : 'Immediately'),
+            h('td', { class: 'muted' }, [r.host ? `host ${r.host}` : 'All hosts', ...Object.entries(r.tags || {}).map(([k, v]) => `${k}:${v}`)].join(', ')))))));
+
+      fill(body,
+        h('h2', { class: 'section-title' }, `Active (${a.active.length})`), active,
+        h('h2', { class: 'section-title' }, 'Rules'), rules,
+        h('p', { class: 'muted', style: 'font-size:12.5px' },
+          a.slack ? 'Notifications go to Slack.' : 'Slack is not configured, so alerts only appear here and in the server log. Set alerts.slack_webhook in the config.'));
+    },
+  };
+}
+
+// ---------- logs ----------
+
+const LEVELS = [
+  { key: 'error', label: 'Error', icon: 'firing' },
+  { key: 'warn', label: 'Warn', icon: 'pending' },
+  { key: 'info', label: 'Info' },
+  { key: 'debug', label: 'Debug' },
+  { key: 'other', label: 'No level' },
+];
+
+// The volume chart stacks three groups. Errors and warnings wear the
+// status colors; everything else stays neutral so problems stand out.
+const VOLUME = [
+  { label: 'Errors', color: 'var(--critical)', levels: ['error'] },
+  { label: 'Warnings', color: 'var(--warning)', levels: ['warn'] },
+  { label: 'Everything else', color: 'var(--lv-rest)', levels: ['info', 'debug', 'other'] },
+];
+
+const countFmt = new Intl.NumberFormat();
+// Logs use a 24-hour clock throughout, like the log lines themselves.
+const clockFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+const minuteFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const longFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+
+// shortSource keeps the end of a long file path, which is the part that
+// tells files apart: /var/www/shop/storage/logs/laravel.log -> …/logs/laravel.log
+function shortSource(src) {
+  if (src.length <= 24 || !src.startsWith('/')) return src;
+  return '…/' + src.split('/').slice(-2).join('/');
+}
+
+function sameDay(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+// logTime shows milliseconds, and the date only for lines from another day.
+function logTime(ms) {
+  const d = new Date(ms);
+  const t = clockFmt.format(d) + '.' + String(ms % 1000).padStart(3, '0');
+  return sameDay(d, new Date()) ? t : dayFmt.format(d) + ' ' + t;
+}
+
+// searchTerms pulls out the words and phrases to highlight, mirroring the
+// server's search syntax. Excluded (-word) terms aren't highlighted; for a
+// field filter like status:500 the value is.
+function searchTerms(text) {
+  const out = [];
+  for (const m of text.matchAll(/(-?)"([^"]*)"|(-?)((?:[^\s"]|"[^"]*")+)/g)) {
+    if (m[1] || m[3]) continue;
+    const t = m[2] ?? m[4] ?? '';
+    const f = !m[2] && t.match(/^([A-Za-z_@][\w.@/-]*):(.+)$/);
+    if (f) {
+      if (['host', 'source', 'level'].includes(f[1]) || /^[<>]|\.\./.test(f[2])) continue;
+      out.push(t.replace(/"/g, ''));
+      for (const v of f[2].startsWith('"') ? [f[2]] : f[2].split(',')) {
+        const plain = v.replace(/["*]/g, '');
+        if (/[\p{L}\p{N}]/u.test(plain)) out.push(plain);
+      }
+    } else if (/[\p{L}\p{N}]/u.test(t)) {
+      out.push(t.replace(/"/g, ''));
+    }
+  }
+  return out;
+}
+
+function highlighter(terms) {
+  if (!terms.length) return null;
+  const sorted = [...terms].sort((a, b) => b.length - a.length); // longest wins
+  return new RegExp(sorted.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+}
+
+// Fields shown after a line's message, most telling first. Values already
+// in the message (an access log's status, say) aren't repeated.
+const INLINE_FIRST = ['status', 'status_code', 'statusCode', 'method', 'path', 'uri', 'url', 'route', 'duration_ms', 'duration', 'latency', 'elapsed', 'took', 'request_time'];
+const INLINE_SKIP = /^(trace_id|span_id|pid|stream|_dropped_fields|user_agent|code\.)/;
+function inlineFields(l) {
+  const out = [];
+  for (const [k, v] of Object.entries(l.attrs || {})) {
+    if (INLINE_SKIP.test(k) || v === '') continue;
+    const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (v.length < 200 && new RegExp(`(^|[^\\w])${esc}([^\\w]|$)`).test(l.message)) continue;
+    out.push([k, v]);
+  }
+  const rank = (k) => { const i = INLINE_FIRST.indexOf(k); return i < 0 ? INLINE_FIRST.length : i; };
+  return out.sort((a, b) => rank(a[0]) - rank(b[0])).slice(0, 8);
+}
+
+// fieldTerm writes a search term for one field value, quoting values the
+// search would otherwise read as a list, range or comparison.
+function fieldTerm(k, v, exclude) {
+  const val = /^$|[\s",]|\.\.|^[<>]/.test(v) ? `"${v.replace(/"/g, '')}"` : v;
+  return `${exclude ? '-' : ''}${k}:${val}`;
+}
+const FIELD_KEY = /^[A-Za-z_@][\w.@/-]*$/;
+
+// marked splits text around matches, wrapping them in <mark>. Everything
+// stays a text node, so log content is never parsed as HTML.
+function marked(text, re) {
+  if (!re) return [text];
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (!m[0]) continue;
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(h('mark', null, m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+// VolumeChart draws log counts as stacked bars. Hovering shows the counts
+// for a bucket; clicking one zooms the page to it.
+class VolumeChart {
+  constructor(parent, onPick) {
+    this.onPick = onPick;
+    this.data = null;
+    this.stacks = [];
+    this.hoverIdx = null;
+    this.height = 120;
+    this.el = h('div', { class: 'chart volume', tabindex: '0', role: 'img' });
+    this.svg = s('svg', { height: this.height });
+    this.tip = h('div', { class: 'tip', role: 'presentation' });
+    this.el.append(this.svg, this.tip);
+    parent.append(this.el);
+    this.ro = new ResizeObserver(() => this.render());
+    this.ro.observe(this.el);
+    this.el.addEventListener('pointermove', (e) => this.showIdx(this.idxAt(e.clientX)));
+    this.el.addEventListener('pointerleave', () => this.unhover());
+    this.el.addEventListener('blur', () => this.unhover());
+    this.el.addEventListener('click', (e) => this.pick(this.idxAt(e.clientX)));
+    this.el.addEventListener('keydown', (e) => this.key(e));
+  }
+
+  destroy() { this.ro.disconnect(); }
+
+  // data: { from, step, levels, buckets: [[ts, count per level...]] }
+  setData(data) {
+    this.data = data;
+    const col = Object.fromEntries(data.levels.map((l, i) => [l, i + 1]));
+    this.stacks = data.buckets.map((b) => ({
+      ts: b[0],
+      byLevel: LEVELS.map((lv) => b[col[lv.key]] || 0),
+      parts: VOLUME.map((g) => g.levels.reduce((n, l) => n + (b[col[l]] || 0), 0)),
+    }));
+    this.render();
+  }
+
+  totals() { return VOLUME.map((_, i) => this.stacks.reduce((n, st) => n + st.parts[i], 0)); }
+
+  render() {
+    const w = this.el.clientWidth;
+    if (!w || !this.data) return;
+    const H = this.height, top = 8, bottom = 22, right = 8;
+    const peakTotal = Math.max(0, ...this.stacks.map((st) => st.parts[0] + st.parts[1] + st.parts[2]));
+    const yt = yTicks(0, Math.max(peakTotal, 1), 'num', 3);
+    const labels = yt.ticks.map((v) => fmt(v, 'num'));
+    const left = Math.max(28, Math.max(...labels.map((l) => l.length)) * 6.4 + 10);
+    const pw = Math.max(10, w - left - right), ph = H - top - bottom;
+    const { from, step } = this.data;
+    const to = from + this.stacks.length * step;
+    const bw = pw / Math.max(1, this.stacks.length);
+    const y = (v) => top + ph - (v / (yt.hi || 1)) * ph;
+    this.geom = { left, pw, bw, top, ph };
+
+    const svg = this.svg;
+    svg.replaceChildren();
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', H);
+    const grid = s('g', { class: 'grid' });
+    yt.ticks.forEach((v, i) => {
+      const yy = Math.round(y(v)) + 0.5;
+      if (v !== 0) grid.append(s('line', { x1: left, x2: left + pw, y1: yy, y2: yy }));
+      const t = s('text', { x: left - 8, y: yy + 3.5, 'text-anchor': 'end' });
+      t.textContent = labels[i];
+      svg.append(t);
+    });
+    svg.append(grid);
+    for (const tk of xTicks(from, to, pw, minuteFmt)) {
+      const xx = left + ((tk.t - from) / (to - from)) * pw;
+      const half = tk.label.length * 3.2;
+      if (xx - half < left - 4 || xx + half > left + pw + right) continue;
+      const t = s('text', { x: xx, y: H - 6, 'text-anchor': 'middle' });
+      t.textContent = tk.label;
+      svg.append(t);
+    }
+
+    this.hl = s('rect', { class: 'hl', y: top, height: ph, width: bw, visibility: 'hidden' });
+    svg.append(this.hl);
+    // A 2px gap between bars and between stacked segments, when there's room.
+    const gap = bw >= 6 ? 2 : bw >= 3 ? 1 : 0;
+    const bars = s('g');
+    this.stacks.forEach((st, i) => {
+      const x0 = left + i * bw + gap / 2, width = Math.max(1, bw - gap);
+      let base = y(0);
+      const segs = [];
+      st.parts.forEach((n, k) => {
+        if (!n) return;
+        // One error in a busy minute must still show, so never thinner than 2px.
+        segs.push({ k, hgt: Math.max(k < 2 ? 2 : 0.5, (n / yt.hi) * ph) });
+      });
+      segs.forEach((sg, j) => {
+        const sep = j > 0 && sg.hgt > 4 ? 2 : 0;
+        const y0 = base - sg.hgt;
+        const fillC = VOLUME[sg.k].color;
+        if (j === segs.length - 1) {
+          // Round the top of the stack only; the bottom sits on the baseline.
+          const r = Math.min(2, width / 2, sg.hgt - sep);
+          const x1 = x0 + width, yb = base - sep;
+          bars.append(s('path', { fill: fillC, d: `M${x0} ${yb}V${y0 + r}Q${x0} ${y0} ${x0 + r} ${y0}H${x1 - r}Q${x1} ${y0} ${x1} ${y0 + r}V${yb}Z` }));
+        } else {
+          bars.append(s('rect', { fill: fillC, x: x0, y: y0, width, height: sg.hgt - sep }));
+        }
+        base = y0;
+      });
+    });
+    svg.append(bars);
+    const base = Math.round(y(0)) + 0.5;
+    svg.append(s('line', { class: 'baseline', x1: left, x2: left + pw, y1: base, y2: base }));
+    const [errs, warns, rest] = this.totals();
+    this.el.setAttribute('aria-label', `Log volume: ${countFmt.format(errs + warns + rest)} lines, ${countFmt.format(errs)} errors, ${countFmt.format(warns)} warnings`);
+    if (this.hoverIdx != null) this.showIdx(this.hoverIdx);
+  }
+
+  idxAt(clientX) {
+    if (!this.geom || !this.stacks.length) return null;
+    const { left, bw } = this.geom;
+    const i = Math.floor((clientX - this.el.getBoundingClientRect().left - left) / bw);
+    return i >= 0 && i < this.stacks.length ? i : null;
+  }
+
+  showIdx(i) {
+    if (i == null) { this.unhover(); return; }
+    this.hoverIdx = i;
+    const st = this.stacks[i];
+    const { left, bw } = this.geom;
+    this.hl.setAttribute('x', left + i * bw);
+    this.hl.setAttribute('visibility', 'visible');
+    const start = new Date(st.ts * 1000), end = new Date((st.ts + this.data.step) * 1000);
+    const swatch = (k) => h('i', { class: 'key sq', style: `background:${VOLUME[k].color}` });
+    const rows = LEVELS.map((lv, j) => [lv, st.byLevel[j]]).filter(([, n]) => n > 0);
+    this.tip.replaceChildren(
+      h('div', { class: 't' }, `${dayFmt.format(start)} ${clockFmt.format(start)} – ${clockFmt.format(end)}`),
+      ...rows.map(([lv, n]) => h('div', { class: 'row' },
+        swatch(lv.key === 'error' ? 0 : lv.key === 'warn' ? 1 : 2), h('b', null, countFmt.format(n)), h('span', null, lv.label))),
+      rows.length ? null : h('div', { class: 'row' }, h('span', null, 'No lines')),
+      rows.length ? h('div', { class: 'row hint' }, h('span', null, 'Click to zoom in')) : null,
+    );
+    this.tip.style.display = 'block';
+    const tw = this.tip.offsetWidth, xx = left + (i + 0.5) * bw;
+    let lx = xx + 14;
+    if (lx + tw > this.el.clientWidth) lx = xx - 14 - tw;
+    this.tip.style.left = Math.max(0, lx) + 'px';
+    this.tip.style.top = '4px';
+  }
+
+  unhover() {
+    this.hoverIdx = null;
+    this.tip.style.display = 'none';
+    this.hl?.setAttribute('visibility', 'hidden');
+  }
+
+  pick(i) {
+    if (i == null) return;
+    const st = this.stacks[i];
+    if (st.parts.some((n) => n > 0)) this.onPick(st.ts, st.ts + this.data.step);
+  }
+
+  key(e) {
+    if (!this.stacks.length) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const i = this.hoverIdx ?? this.stacks.length - 1;
+      this.showIdx(Math.max(0, Math.min(this.stacks.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1))));
+    } else if (e.key === 'Enter' && this.hoverIdx != null) this.pick(this.hoverIdx);
+    else if (e.key === 'Escape') this.unhover();
+  }
+}
+
+const MAX_SHOWN = 1000;
+
+function logsView(params, main, toolbar) {
+  document.title = 'Logs · underdog';
+  const state = {
+    q: params.get('q') || '',
+    host: params.get('host') || '',
+    source: params.get('source') || '',
+    levels: new Set((params.get('level') || '').split(',').filter((l) => LEVELS.some((x) => x.key === l))),
+    from: Number(params.get('from')) || null,
+    to: Number(params.get('to')) || null,
+  };
+  let lines = [];      // shown, newest first
+  let next = null;     // cursor for older lines
+  let head = 0;        // newest id the server had, for live updates
+  let gen = 0;         // bumps on each full reload, so stale responses are dropped
+  let stale = true;    // filters changed: reload everything
+  let tailing = false;
+  let facets = null, facetsAt = 0, total = null;
+  const open = new Set(); // expanded line ids
+  let held = [];       // new lines waiting while someone reads the list, newest first
+  let pointerIn = false;
+
+  const searchIn = h('input', {
+    class: 'search', type: 'search', value: state.q, spellcheck: 'false', 'aria-label': 'Search logs',
+    placeholder: 'Search: timeout status:>=500 -path:/health*',
+  });
+  const hostList = h('datalist', { id: 'log-hosts' });
+  const sourceList = h('datalist', { id: 'log-sources' });
+  const hostIn = h('input', { list: 'log-hosts', value: state.host, placeholder: 'all, or web-*', 'aria-label': 'Host', style: 'width:130px', spellcheck: 'false' });
+  const sourceIn = h('input', { list: 'log-sources', value: state.source, placeholder: 'all, or *nginx*', 'aria-label': 'Source', style: 'width:150px', spellcheck: 'false' });
+  const levelGroup = h('div', { class: 'segmented levels', role: 'group', 'aria-label': 'Levels' },
+    LEVELS.map((lv) => h('button', {
+      type: 'button', 'aria-pressed': String(state.levels.has(lv.key)),
+      title: 'Show only these levels; none selected shows all',
+      onclick: (e) => {
+        if (state.levels.has(lv.key)) state.levels.delete(lv.key); else state.levels.add(lv.key);
+        e.currentTarget.setAttribute('aria-pressed', String(state.levels.has(lv.key)));
+        apply();
+      },
+    }, lv.icon ? h('span', { class: 'status ' + (lv.key === 'error' ? 'firing' : 'pending') }, icon(lv.icon)) : null, lv.label)));
+
+  let typing = null;
+  searchIn.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(apply, 350); });
+  searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); apply(); } });
+  hostIn.addEventListener('change', apply);
+  sourceIn.addEventListener('change', apply);
+
+  // The toolbar stays pinned under the header. On a phone, host, source
+  // and levels fold behind a Filters button so the pinned bar stays small.
+  const help = h('div', { class: 'search-help', hidden: true });
+  const searchErr = h('div', { class: 'search-error', role: 'alert', hidden: true });
+  const helpBtn = h('button', {
+    class: 'btn help-toggle', type: 'button', 'aria-expanded': 'false', 'aria-label': 'Search help', title: 'Search help',
+    onclick: () => { help.hidden = !help.hidden; helpBtn.setAttribute('aria-expanded', String(!help.hidden)); drawHelp(); },
+  }, '?');
+  const filtersBtn = h('button', {
+    class: 'btn filters-toggle', type: 'button', 'aria-expanded': 'false',
+    onclick: () => { const on = toolbar.classList.toggle('filters-open'); filtersBtn.setAttribute('aria-expanded', String(on)); },
+  });
+  toolbar.classList.add('pinned');
+  toolbar.append(
+    rangePicker(() => { state.from = state.to = null; apply(); }),
+    h('label', { class: 'field grow' }, searchIn),
+    helpBtn, filtersBtn,
+    h('div', { class: 'more-filters' },
+      h('label', { class: 'field' }, 'Host', hostIn, hostList),
+      h('label', { class: 'field' }, 'Source', sourceIn, sourceList),
+      levelGroup),
+    searchErr, help);
+  drawFiltersBtn();
+
+  // Remember how tall the pinned bars are, so the new-lines button can sit
+  // just below them.
+  const pinSize = new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--pin-h', toolbar.getBoundingClientRect().bottom + 'px');
+  });
+  pinSize.observe(toolbar);
+  const onScroll = () => {
+    toolbar.classList.toggle('stuck', window.scrollY > 0);
+    if (window.scrollY <= 40) maybeFlush();
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  const volSub = h('div', { class: 'sub' });
+  const volLegend = h('div', { class: 'vol-legend' });
+  const volCard = h('section', { class: 'card panel wide' },
+    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Log volume'), volSub), volLegend));
+  const chart = new VolumeChart(volCard, (from, to) => { state.from = from; state.to = to; apply(); });
+  const zoomBar = h('div', { class: 'zoom', hidden: true });
+  const listHead = h('div', { class: 'loghead' });
+  const list = h('div', { class: 'loglist', role: 'list' });
+  const more = h('div', { class: 'logmore' });
+  const newBtn = h('button', {
+    class: 'newlines', type: 'button', hidden: true,
+    onclick: () => { flushHeld(); window.scrollTo({ top: 0 }); },
+  });
+  main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more));
+  // A mouse over the list means someone is reading it. Touch doesn't
+  // count; scrolling down does (see reading).
+  list.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
+  list.addEventListener('pointerleave', () => { pointerIn = false; maybeFlush(); });
+
+  function apply() {
+    Object.assign(state, { q: searchIn.value.trim(), host: hostIn.value.trim(), source: sourceIn.value.trim() });
+    drawFiltersBtn();
+    const qs = q({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to });
+    history.replaceState(null, '', '#/logs' + (qs ? '?' + qs : ''));
+    stale = true;
+    refresh();
+  }
+
+  function clearAll() {
+    searchIn.value = hostIn.value = sourceIn.value = '';
+    state.levels.clear();
+    levelGroup.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+    state.from = state.to = null;
+    apply();
+  }
+
+  function filters() {
+    const base = { q: state.q, host: state.host, source: state.source, level: [...state.levels].join(',') };
+    return state.from ? { ...base, from: state.from, to: state.to } : { ...base, range: rangeSeconds() + 's' };
+  }
+
+  const hl = () => highlighter(searchTerms(state.q));
+
+  function drawFiltersBtn() {
+    const n = (state.host ? 1 : 0) + (state.source ? 1 : 0) + (state.levels.size ? 1 : 0);
+    fill(filtersBtn, 'Filters', n ? h('span', { class: 'count' }, String(n)) : null);
+  }
+
+  // addTerm adds a filter to the search, replacing one that says the
+  // opposite (status:500 after -status:500).
+  function addTerm(term) {
+    const opposite = term.startsWith('-') ? term.slice(1) : '-' + term;
+    const terms = searchIn.value.trim().split(/\s+/).filter((t) => t && t !== opposite && t !== term);
+    searchIn.value = [...terms, term].join(' ');
+    apply();
+  }
+
+  const EXAMPLES = [
+    ['timeout', 'lines with a word starting with “timeout”'],
+    ['"connection refused"', 'this exact phrase'],
+    ['-healthz', 'leave out lines with this word'],
+    ['status:>=500', 'a field compared as a number; also >, <, <='],
+    ['status:500,502', 'any of these values'],
+    ['path:/api/*', 'a field matching a pattern; * matches anything'],
+    ['duration_ms:100..500', 'a range, ends included'],
+    ['user_id:*', 'lines that have this field'],
+    ['-path:/health*', 'leave out lines where a field matches'],
+    ['level:error,warn host:web-* source:*nginx*', 'level, host and source work here too'],
+  ];
+  function drawHelp() {
+    if (help.hidden) return;
+    const fields = [...(facets?.fields || []).slice(0, 40), ...(facets?.tags || [])];
+    fill(help,
+      h('div', { class: 'examples' }, EXAMPLES.map(([ex, what]) => h('div', null,
+        h('button', { class: 'linkish', type: 'button', onclick: () => { searchIn.value = ex; apply(); } }, ex),
+        h('span', { class: 'muted' }, what)))),
+      fields.length ? h('div', { class: 'fieldlist' }, h('span', { class: 'muted' }, 'Fields in your logs: '),
+        fields.map((f) => h('button', {
+          class: 'chip', type: 'button',
+          onclick: () => { searchIn.value = (searchIn.value.trim() + ' ' + f + ':').trimStart(); searchIn.focus(); },
+        }, f))) : null);
+  }
+
+  // reading reports whether someone is looking at the list, in which case
+  // new lines wait instead of pushing what they're reading down the page.
+  function reading() {
+    return open.size > 0 || pointerIn || String(getSelection()) !== '' || window.scrollY > 40;
+  }
+
+  function maybeFlush() {
+    if (held.length && !reading()) flushHeld();
+  }
+
+  function drawNewBtn() {
+    newBtn.hidden = !held.length;
+    newBtn.textContent = `↑ ${countFmt.format(held.length)} new line${held.length === 1 ? '' : 's'}`;
+  }
+
+  function flushHeld() {
+    if (!held.length) return;
+    if (held.length >= MAX_SHOWN) { held = []; drawNewBtn(); stale = true; refresh(); return; }
+    const fresh = held;
+    held = [];
+    if (!lines.length) list.replaceChildren();
+    lines = fresh.concat(lines);
+    const re = hl();
+    list.prepend(...fresh.map((l) => { const el = row(l, re); el.classList.add('fresh'); return el; }));
+    if (lines.length > MAX_SHOWN) {
+      lines.length = MAX_SHOWN;
+      while (list.children.length > MAX_SHOWN) list.lastChild.remove();
+      const last = lines[lines.length - 1];
+      next = `${last.ts}:${last.id}`;
+      drawMore();
+    }
+    drawNewBtn();
+    drawHead();
+  }
+
+  function row(l, re) {
+    const nl = l.message.indexOf('\n');
+    const first = nl < 0 ? l.message : l.message.slice(0, nl);
+    const extra = nl < 0 ? 0 : l.message.split('\n').length - 1;
+    const el = h('div', { class: 'logrow lv-' + (l.level || 'other'), role: 'listitem' });
+    const fields = inlineFields(l);
+    const line = h('div', { class: 'logline', role: 'button', tabindex: '0', 'aria-expanded': 'false' },
+      h('span', { class: 'lt' }, logTime(l.ts)),
+      h('span', { class: 'll' }, l.level ? l.level.toUpperCase() : '–'),
+      h('span', { class: 'lh' }, l.host),
+      h('span', { class: 'ls', title: l.source }, shortSource(l.source)),
+      h('span', { class: 'lm' }, marked(first, re),
+        extra ? h('span', { class: 'extra' }, ` +${extra} line${extra > 1 ? 's' : ''}`) : null,
+        // The space lets a narrow screen wrap between fields.
+        fields.flatMap(([k, v]) => [' ', h('span', { class: 'kv' }, h('span', { class: 'k' }, k + '='), marked(v.length > 80 ? v.slice(0, 80) + '…' : v, re))])));
+    // Selecting text to copy shouldn't also toggle the line.
+    line.addEventListener('click', () => { if (!String(getSelection())) toggle(el, line, l); });
+    line.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(el, line, l); } });
+    el.append(line);
+    if (open.has(l.id)) toggle(el, line, l);
+    return el;
+  }
+
+  function toggle(el, line, l) {
+    const shown = el.querySelector('.logdetail');
+    line.setAttribute('aria-expanded', String(!shown));
+    if (shown) { shown.remove(); open.delete(l.id); maybeFlush(); return; }
+    open.add(l.id);
+    el.append(detail(l));
+  }
+
+  function detail(l) {
+    const re = hl();
+    const ctx = h('div', { class: 'ctx' });
+    const kv = (k, v) => h('div', null, h('dt', null, k), h('dd', null, v));
+    const narrow = (input, v) => () => { input.value = v; apply(); };
+    const ctxBtn = h('button', {
+      class: 'btn', type: 'button',
+      onclick: async () => {
+        ctxBtn.disabled = true;
+        try {
+          const r = await api('/api/v1/logs/context?' + q({ id: l.id, n: 15 }));
+          fill(ctx, h('div', { class: 'ctx-title' }, `Around this line in ${l.host} · ${l.source}`),
+            r.lines.map((c) => h('div', { class: 'ctxline lv-' + (c.level || 'other') + (c.id === l.id ? ' target' : '') },
+              h('span', { class: 'lt' }, logTime(c.ts)), h('span', { class: 'lm' }, c.message))));
+          // Center the line itself, with what came before and after around it.
+          const target = ctx.querySelector('.target');
+          if (target) ctx.scrollTop = target.offsetTop - (ctx.clientHeight - target.offsetHeight) / 2;
+        } catch (err) {
+          fill(ctx, h('p', { class: 'muted' }, err.message));
+        } finally {
+          ctxBtn.disabled = false;
+        }
+      },
+    }, 'Show surrounding lines');
+    const copyBtn = h('button', {
+      class: 'btn', type: 'button',
+      onclick: async () => {
+        try { await navigator.clipboard.writeText(l.message); copyBtn.textContent = 'Copied'; } catch { copyBtn.textContent = 'Can’t copy here'; }
+        setTimeout(() => { copyBtn.textContent = 'Copy message'; }, 1500);
+      },
+    }, 'Copy message');
+    const jsonBtn = h('button', {
+      class: 'btn', type: 'button',
+      onclick: async () => {
+        const doc = { time: new Date(l.ts).toISOString(), host: l.host, source: l.source, level: l.level || null, message: l.message, tags: l.tags || {}, fields: l.attrs || {} };
+        try { await navigator.clipboard.writeText(JSON.stringify(doc, null, 2)); jsonBtn.textContent = 'Copied'; } catch { jsonBtn.textContent = 'Can’t copy here'; }
+        setTimeout(() => { jsonBtn.textContent = 'Copy as JSON'; }, 1500);
+      },
+    }, 'Copy as JSON');
+    // Each field can narrow the search to its value, or leave it out.
+    const fieldRow = (k, v, valueEl) => {
+      const acts = FIELD_KEY.test(k) ? h('span', { class: 'fact' },
+        h('button', { class: 'mini', type: 'button', title: `Only lines where ${k} is this`, onclick: () => addTerm(fieldTerm(k, v)) }, 'Filter'),
+        h('button', { class: 'mini', type: 'button', title: `Leave out lines where ${k} is this`, onclick: () => addTerm(fieldTerm(k, v, true)) }, 'Exclude')) : null;
+      return h('div', null, h('dt', null, k), h('dd', null, valueEl, acts));
+    };
+    const tags = Object.entries(l.tags || {});
+    const attrs = Object.entries(l.attrs || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    return h('div', { class: 'logdetail' },
+      l.message ? h('pre', { class: 'msg' }, marked(l.message, re)) : null,
+      h('dl', { class: 'meta' },
+        kv('Time', longFmt.format(new Date(l.ts)) + ` (${String(l.ts % 1000).padStart(3, '0')} ms)`),
+        kv('Host', h('a', { href: '#/host/' + encodeURIComponent(l.host) }, l.host)),
+        kv('Source', l.source),
+        kv('Level', l.level || 'None detected'),
+        tags.length ? kv('Tags', h('span', { class: 'chips' }, tags.map(([k, v]) => h('button', {
+          class: 'chip', type: 'button', title: `Only lines tagged ${k}:${v}`, onclick: () => addTerm(fieldTerm(k, v)),
+        }, `${k}:${v}`)))) : null),
+      attrs.length ? h('div', { class: 'fields-title' }, 'Fields') : null,
+      attrs.length ? h('dl', { class: 'meta fields' }, attrs.map(([k, v]) => fieldRow(k, v, h('span', { class: 'fv' }, marked(v, re))))) : null,
+      h('div', { class: 'actions' }, ctxBtn,
+        h('button', { class: 'btn', type: 'button', onclick: narrow(hostIn, l.host) }, 'Only this host'),
+        h('button', { class: 'btn', type: 'button', onclick: narrow(sourceIn, l.source) }, 'Only this source'),
+        copyBtn, jsonBtn),
+      ctx);
+  }
+
+  function emptyState() {
+    if (state.q || state.host || state.source || state.levels.size || state.from) {
+      return h('div', { class: 'empty-state' }, h('h2', null, 'No lines match'),
+        h('p', null, 'Try a longer time range, or loosen the search and filters.'),
+        h('button', { class: 'btn', type: 'button', onclick: clearAll }, 'Clear filters'));
+    }
+    if (facets?.hosts.length) {
+      return h('div', { class: 'empty-state' }, h('h2', null, 'Nothing in this time range'),
+        h('p', null, `Logs have arrived this week, just not in the last ${app.range}.`));
+    }
+    return h('div', { class: 'empty-state' }, h('h2', null, 'No logs yet'),
+      h('p', null, 'The agent ships the systemd journal and Kubernetes pod logs on its own. Add log files with --logs:'),
+      h('pre', null, `underdog agent --logs '/var/log/nginx/*.log,/var/www/*/storage/logs/*.log'`),
+      h('p', null, 'Apps can also send logs straight here with OpenTelemetry:'),
+      h('pre', null, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=${location.origin}/v1/logs\nOTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_LOGS_HEADERS="Authorization=Bearer%20<your API key>"`));
+  }
+
+  function drawHead() {
+    const live = !state.from && !app.paused;
+    fill(listHead,
+      h('span', { class: 'livetag' + (live ? ' on' : '') }, h('span', { class: 'pulse', 'aria-hidden': 'true' }),
+        live ? 'Live, newest first' : state.from ? 'Fixed time range, newest first' : 'Paused, newest first'),
+      total == null ? null : h('span', { class: 'muted' }, `Showing ${countFmt.format(lines.length)} of ${countFmt.format(Math.max(total, lines.length))} lines`));
+  }
+
+  function drawMore() {
+    fill(more, next
+      ? h('button', { class: 'btn', type: 'button', onclick: loadOlder }, 'Load older lines')
+      : lines.length ? h('span', { class: 'muted' }, 'That’s everything in this time range.') : null);
+  }
+
+  function drawList() {
+    const re = hl();
+    list.classList.toggle('dated', lines.some((l) => !sameDay(new Date(l.ts), new Date())));
+    if (!lines.length) list.replaceChildren(emptyState());
+    else list.replaceChildren(...lines.map((l) => row(l, re)));
+    drawMore();
+    drawHead();
+  }
+
+  function drawVolume(hist) {
+    chart.setData(hist);
+    const totals = chart.totals();
+    total = totals.reduce((a, b) => a + b, 0);
+    volSub.textContent = `${countFmt.format(total)} lines, counted per ${fmtDuration(hist.step)}`;
+    fill(volLegend, VOLUME.map((g, i) => h('span', null, h('i', { class: 'key sq', style: `background:${g.color}` }), `${g.label} ${countFmt.format(totals[i])}`)));
+    drawHead();
+  }
+
+  function drawZoom() {
+    zoomBar.hidden = !state.from;
+    if (!state.from) return;
+    fill(zoomBar,
+      h('span', null, `Zoomed in to ${dayFmt.format(new Date(state.from * 1000))} ${clockFmt.format(new Date(state.from * 1000))} – ${clockFmt.format(new Date(state.to * 1000))}`),
+      h('button', { class: 'btn', type: 'button', onclick: () => { state.from = state.to = null; apply(); } }, `Back to the last ${app.range}`));
+  }
+
+  async function full() {
+    const my = ++gen;
+    const f = filters();
+    const wantFacets = !facets || Date.now() - facetsAt > 60000;
+    let res, hist, fc;
+    try {
+      [res, hist, fc] = await Promise.all([
+        api('/api/v1/logs?' + q({ ...f, limit: 200 })),
+        api('/api/v1/logs/histogram?' + q(f)),
+        wantFacets ? api('/api/v1/logs/facets?range=168h') : null,
+      ]);
+    } catch (err) {
+      // A search the server can't read: say why next to the box, and keep
+      // showing the last results.
+      if (err.status !== 400 || my !== gen) throw err;
+      searchErr.textContent = err.message;
+      searchErr.hidden = false;
+      stale = false;
+      if (!list.childElementCount) {
+        // Nothing shown yet, so there are no last results to keep.
+        list.replaceChildren(h('div', { class: 'empty-state' }, h('h2', null, 'Check the search'),
+          h('p', null, err.message + '.'),
+          h('button', { class: 'btn', type: 'button', onclick: clearAll }, 'Clear filters')));
+      }
+      return;
+    }
+    if (my !== gen) return;
+    searchErr.hidden = true;
+    held = [];
+    drawNewBtn();
+    if (fc) {
+      facets = fc;
+      facetsAt = Date.now();
+      fill(hostList, fc.hosts.map((x) => h('option', { value: x })));
+      fill(sourceList, fc.sources.map((x) => h('option', { value: x })));
+      drawHelp();
+    }
+    lines = res.lines;
+    next = res.next;
+    head = res.head;
+    stale = false;
+    drawZoom();
+    drawVolume(hist);
+    drawList();
+  }
+
+  async function loadOlder(e) {
+    e.currentTarget.disabled = true;
+    const my = gen;
+    try {
+      const res = await api('/api/v1/logs?' + q({ ...filters(), limit: 200, before: next }));
+      if (my !== gen) return;
+      lines.push(...res.lines);
+      next = res.next;
+      const re = hl();
+      list.append(...res.lines.map((l) => row(l, re)));
+      list.classList.toggle('dated', lines.some((l) => !sameDay(new Date(l.ts), new Date())));
+      drawMore();
+      drawHead();
+    } catch (err) {
+      banner(main, err);
+      drawMore();
+    }
+  }
+
+  // tail fetches lines that arrived since the last look and puts them on top.
+  async function tail() {
+    if (stale || state.from || tailing) return;
+    if (!head) { stale = true; return full(); }
+    tailing = true;
+    const my = gen;
+    try {
+      const res = await api('/api/v1/logs?' + q({ ...filters(), after: head, limit: 500 }));
+      if (my !== gen) return;
+      head = res.head;
+      const seen = new Set([...held, ...lines.slice(0, 500)].map((l) => l.id));
+      const fresh = res.lines.filter((l) => !seen.has(l.id));
+      if (!fresh.length) return;
+      if (total != null) total += fresh.length;
+      held = fresh.concat(held);
+      if (reading()) { drawNewBtn(); drawHead(); } else flushHeld();
+    } finally {
+      tailing = false;
+    }
+  }
+
+  const ticker = setInterval(() => { if (!app.paused && !document.hidden) tail().catch(() => {}); }, 2000);
+
+  return {
+    nav: 'logs',
+    destroy() {
+      chart.destroy(); clearInterval(ticker); clearTimeout(typing);
+      pinSize.disconnect();
+      window.removeEventListener('scroll', onScroll);
+      document.documentElement.style.removeProperty('--pin-h');
+    },
+    async refresh() {
+      if (stale) return full();
+      if (state.from) return; // a fixed window doesn't change
+      const my = gen;
+      const hist = await api('/api/v1/logs/histogram?' + q(filters()));
+      if (my === gen) drawVolume(hist);
+      await tail();
+    },
+  };
+}
+
+// ---------- boot ----------
+
+function initTheme() {
+  const btn = document.getElementById('theme');
+  const apply = (t) => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+    const dark = t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    btn.replaceChildren(icon(dark ? 'sun' : 'moon'));
+    btn.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+    btn.title = btn.getAttribute('aria-label');
+    // Charts read colors through CSS variables, so nothing to redraw.
+  };
+  apply(store('theme'));
+  btn.addEventListener('click', () => {
+    const dark = document.documentElement.dataset.theme
+      ? document.documentElement.dataset.theme === 'dark'
+      : matchMedia('(prefers-color-scheme: dark)').matches;
+    const next = dark ? 'light' : 'dark';
+    store('theme', next);
+    apply(next);
+  });
+}
+
+function initLive() {
+  const live = document.querySelector('.live');
+  const btn = live.querySelector('button');
+  btn.addEventListener('click', () => {
+    app.paused = !app.paused;
+    live.classList.toggle('paused', app.paused);
+    btn.textContent = app.paused ? 'Resume' : 'Pause';
+    btn.setAttribute('aria-pressed', String(app.paused));
+    if (!app.paused) refresh();
+  });
+  setInterval(() => { if (!app.paused && !document.hidden) refresh(); }, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !app.paused) refresh(); });
+}
+
+initTheme();
+initLive();
+window.addEventListener('hashchange', route);
+route();

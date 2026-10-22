@@ -1,0 +1,34 @@
+# Install: copy the binary to /usr/local/bin/underdog, put
+#   UNDERDOG_SERVER=https://underdog.example.internal
+#   UNDERDOG_API_KEY=...
+#   UNDERDOG_TAGS=env=prod,role=web
+#   UNDERDOG_LOGS=/var/log/nginx/*.log,/var/www/app/storage/logs/*.log
+#   UNDERDOG_REDACT_KEYS=email,phone   (optional: more fields to mask)
+# in /etc/underdog/agent.env (mode 0600), then:
+#   systemctl enable --now underdog-agent
+#
+# The agent also ships the systemd journal. The adm and systemd-journal
+# groups let it read the journal and most files in /var/log; remove adm if
+# your distro has no such group. It remembers its place in each log in
+# /var/lib/underdog-agent.
+[Unit]
+Description=underdog agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/underdog/agent.env
+ExecStart=/usr/local/bin/underdog agent
+Restart=always
+RestartSec=5
+DynamicUser=yes
+SupplementaryGroups=adm systemd-journal
+StateDirectory=underdog-agent
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

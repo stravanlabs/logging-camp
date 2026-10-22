@@ -1,0 +1,235 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/scottzirkel/underdog/internal/logparse"
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Listen    string        `yaml:"listen"`
+	DB        string        `yaml:"db"`
+	Retention time.Duration `yaml:"retention"`
+	// PublicURL is where people reach the UI. Alert messages link to it.
+	PublicURL string      `yaml:"public_url"`
+	APIKeys   []string    `yaml:"api_keys"`
+	UI        UIConfig    `yaml:"ui"`
+	Alerts    AlertConfig `yaml:"alerts"`
+	Logs      LogsConfig  `yaml:"logs"`
+}
+
+// LogsConfig controls log storage: one SQLite file per day in Dir.
+type LogsConfig struct {
+	// Dir defaults to a folder next to the metrics database, such as
+	// underdog-logs/ beside underdog.db.
+	Dir string `yaml:"dir"`
+	// Retention defaults to the metrics retention.
+	Retention time.Duration `yaml:"retention"`
+	// MaxSize caps disk use, such as "20GB". The oldest days are deleted
+	// first. Empty means no cap.
+	MaxSize  string `yaml:"max_size"`
+	MaxBytes int64  `yaml:"-"`
+	// Redact masks passwords, tokens, keys and card numbers in lines as
+	// they arrive: "on" (the default) or "off". RedactKeys adds field names
+	// to mask, such as email.
+	Redact     string   `yaml:"redact"`
+	RedactKeys []string `yaml:"redact_keys"`
+}
+
+// Redactor builds the masker the settings ask for; nil when it's off.
+func (l LogsConfig) Redactor() *logparse.Redactor {
+	if l.Redact == "off" {
+		return nil
+	}
+	return logparse.NewRedactor(l.RedactKeys)
+}
+
+// LogsDir is where log files go. It's worked out late so that the --db
+// flag moves the logs too.
+func (c Config) LogsDir() string {
+	if c.Logs.Dir != "" {
+		return c.Logs.Dir
+	}
+	return strings.TrimSuffix(c.DB, filepath.Ext(c.DB)) + "-logs"
+}
+
+// UIConfig turns on HTTP basic auth for the dashboard and read API.
+// Leave both empty to run the UI open, e.g. behind a VPN or an
+// authenticating proxy.
+type UIConfig struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
+type AlertConfig struct {
+	SlackWebhook  string        `yaml:"slack_webhook"`
+	HostDownAfter time.Duration `yaml:"host_down_after"`
+	EvalInterval  time.Duration `yaml:"eval_interval"`
+	Rules         []Rule        `yaml:"rules"`
+}
+
+type Rule struct {
+	Name      string            `yaml:"name" json:"name"`
+	Metric    string            `yaml:"metric" json:"metric"`
+	Host      string            `yaml:"host" json:"host,omitempty"`
+	Tags      map[string]string `yaml:"tags" json:"tags,omitempty"`
+	Op        string            `yaml:"op" json:"op"`
+	Threshold float64           `yaml:"threshold" json:"threshold"`
+	For       time.Duration     `yaml:"for" json:"for"`
+}
+
+func (r Rule) breached(v float64) bool {
+	switch r.Op {
+	case ">":
+		return v > r.Threshold
+	case ">=":
+		return v >= r.Threshold
+	case "<":
+		return v < r.Threshold
+	case "<=":
+		return v <= r.Threshold
+	case "==":
+		return v == r.Threshold
+	case "!=":
+		return v != r.Threshold
+	}
+	return false
+}
+
+func DefaultConfig() Config {
+	return Config{
+		Listen:    ":8080",
+		DB:        "underdog.db",
+		Retention: 7 * 24 * time.Hour,
+		Alerts: AlertConfig{
+			HostDownAfter: 2 * time.Minute,
+			EvalInterval:  15 * time.Second,
+		},
+	}
+}
+
+// LoadConfig reads a YAML file; an empty file is fine. ${VAR} references are expanded from the
+// environment first, so secrets can stay out of the file. An empty path
+// returns the defaults. UNDERDOG_API_KEY, if set, is always added to the
+// accepted keys.
+func LoadConfig(path string) (Config, error) {
+	cfg := DefaultConfig()
+	if path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return cfg, err
+		}
+		dec := yaml.NewDecoder(bytes.NewReader([]byte(os.ExpandEnv(string(raw)))))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+			return cfg, fmt.Errorf("config %s: %w", path, err)
+		}
+	}
+	if k := os.Getenv("UNDERDOG_API_KEY"); k != "" {
+		cfg.APIKeys = append(cfg.APIKeys, k)
+	}
+	def := DefaultConfig()
+	if cfg.Listen == "" {
+		cfg.Listen = def.Listen
+	}
+	if cfg.DB == "" {
+		cfg.DB = def.DB
+	}
+	if cfg.Retention <= 0 {
+		cfg.Retention = def.Retention
+	}
+	if cfg.Alerts.HostDownAfter <= 0 {
+		cfg.Alerts.HostDownAfter = def.Alerts.HostDownAfter
+	}
+	if cfg.Alerts.EvalInterval <= 0 {
+		cfg.Alerts.EvalInterval = def.Alerts.EvalInterval
+	}
+	if cfg.Logs.Retention <= 0 {
+		cfg.Logs.Retention = cfg.Retention
+	}
+	switch cfg.Logs.Redact {
+	case "", "on":
+	case "off":
+	default:
+		return cfg, fmt.Errorf("logs.redact must be on or off, not %q", cfg.Logs.Redact)
+	}
+	if cfg.Logs.MaxSize != "" {
+		n, err := parseSize(cfg.Logs.MaxSize)
+		if err != nil {
+			return cfg, fmt.Errorf("logs.max_size: %w", err)
+		}
+		cfg.Logs.MaxBytes = n
+	}
+	return cfg, cfg.validate()
+}
+
+var sizeRe = regexp.MustCompile(`(?i)^\s*([0-9.]+)\s*([kmgt]i?b?|b)?\s*$`)
+
+// parseSize reads sizes like "500MB", "20GB" or "1.5TiB".
+func parseSize(s string) (int64, error) {
+	m := sizeRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, fmt.Errorf("%q is not a size like 20GB", s)
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%q is not a size like 20GB", s)
+	}
+	unit := strings.ToLower(m[2])
+	if unit != "" && unit != "b" {
+		base := 1000.0
+		if strings.Contains(unit, "i") {
+			base = 1024
+		}
+		n *= math.Pow(base, float64(strings.IndexByte("kmgt", unit[0])+1))
+	}
+	return int64(n), nil
+}
+
+func (c Config) validate() error {
+	var keys []string
+	for _, k := range c.APIKeys {
+		if k = strings.TrimSpace(k); k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return errors.New("no API keys: set api_keys in the config file or UNDERDOG_API_KEY")
+	}
+	if (c.UI.Username == "") != (c.UI.Password == "") {
+		return errors.New("ui: set both username and password, or neither")
+	}
+	seen := map[string]bool{}
+	for i, r := range c.Alerts.Rules {
+		if r.Name == "" || r.Metric == "" {
+			return fmt.Errorf("alert rule %d: name and metric are required", i+1)
+		}
+		if seen[r.Name] {
+			return fmt.Errorf("alert rule %q: duplicate name", r.Name)
+		}
+		seen[r.Name] = true
+		if !r.validOp() {
+			return fmt.Errorf("alert rule %q: op must be one of > >= < <= == !=", r.Name)
+		}
+	}
+	return nil
+}
+
+func (r Rule) validOp() bool {
+	switch r.Op {
+	case ">", ">=", "<", "<=", "==", "!=":
+		return true
+	}
+	return false
+}

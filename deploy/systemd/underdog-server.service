@@ -1,0 +1,24 @@
+# Install: copy the binary to /usr/local/bin/underdog and the config to
+# /etc/underdog/underdog.yaml with db: /var/lib/underdog/underdog.db. Put
+# secrets (UNDERDOG_API_KEY, UNDERDOG_SLACK_WEBHOOK) in
+# /etc/underdog/server.env (mode 0600), then:
+#   systemctl enable --now underdog-server
+[Unit]
+Description=underdog server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/underdog/server.env
+ExecStart=/usr/local/bin/underdog server --config /etc/underdog/underdog.yaml
+Restart=always
+RestartSec=5
+DynamicUser=yes
+StateDirectory=underdog
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
