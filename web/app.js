@@ -1330,6 +1330,41 @@ function trendBars(counts, level) {
   return svg;
 }
 
+// ---------- charts from log fields ----------
+
+const FN_LABEL = { count: 'Count', avg: 'Average', sum: 'Sum', min: 'Min', max: 'Max', p50: 'p50', p90: 'p90', p95: 'p95', p99: 'p99' };
+
+// parseChart reads the chart= parameter: "p95:duration_ms", or "count".
+function parseChart(v) {
+  if (!v) return null;
+  const [fn, ...rest] = v.split(':');
+  return FN_LABEL[fn] ? { fn, field: rest.join(':') } : null;
+}
+
+// fieldUnit guesses a log field's unit from its name, as a chart unit and
+// the factor that gets there: duration_ms becomes seconds.
+function fieldUnit(key) {
+  const name = key.split('.').pop();
+  const n = name.toLowerCase();
+  if (/(^|[_-])(ms|millis|milliseconds)$/.test(n) || /[a-z]Ms$/.test(name)) return { unit: 'secs', scale: 1e-3 };
+  if (/(^|[_-])(us|µs|micros|microseconds)$/.test(n)) return { unit: 'secs', scale: 1e-6 };
+  if (/(^|[_-])(ns|nanos|nanoseconds)$/.test(n)) return { unit: 'secs', scale: 1e-9 };
+  if (/(^|[_-])(s|sec|secs|seconds)$/.test(n) || /^(upstream_)?(request|response|connect|header)_time$/.test(n)) return { unit: 'secs', scale: 1 };
+  if (/(^|[_-])(bytes|size)$/.test(n) || n === 'bytes') return { unit: 'bytes', scale: 1 };
+  return { unit: 'num', scale: 1 };
+}
+
+// isMeasure tells a number worth averaging, such as duration_ms, from a
+// number that names something, such as status_code or user_id.
+function isMeasure(key, value) {
+  return /^-?\d+(\.\d+)?$/.test(value) && !/(^|[._-])(id|ids|status|code|port|pid|year|version|zip)$|[a-z]Id$/i.test(key);
+}
+
+function chartLabel(fn, field, by) {
+  const what = fn === 'count' ? (field ? `Lines with ${field}` : 'Lines') : `${FN_LABEL[fn]} of ${field}`;
+  return by ? `${what} by ${by}` : what;
+}
+
 function logsView(params, main, toolbar) {
   document.title = 'Logs · underdog';
   const state = {
@@ -1340,6 +1375,8 @@ function logsView(params, main, toolbar) {
     from: Number(params.get('from')) || null,
     to: Number(params.get('to')) || null,
     view: params.get('view') === 'patterns' ? 'patterns' : 'lines',
+    chart: parseChart(params.get('chart')), // a field to chart from the lines, or null
+    by: params.get('by') || '',
   };
   let lines = [];      // shown, newest first
   let next = null;     // cursor for older lines
@@ -1464,6 +1501,21 @@ function logsView(params, main, toolbar) {
   const volCard = h('section', { class: 'card panel wide' },
     h('div', { class: 'head' }, h('div', null, h('h3', null, 'Log volume'), volSub), volLegend));
   const chart = new VolumeChart(volCard, (from, to) => { state.from = from; state.to = to; apply(); });
+
+  // A chart of a field, such as p95 of duration_ms by route, once one is
+  // picked from a line's fields.
+  const statTitle = h('h3');
+  const statSub = h('div', { class: 'sub' });
+  const fnSel = h('select', { 'aria-label': 'What to chart' });
+  const byIn = h('input', { list: 'by-fields', placeholder: 'Split by a field', 'aria-label': 'Split by', spellcheck: 'false' });
+  const byList = h('datalist', { id: 'by-fields' });
+  const statCard = h('section', { class: 'card panel wide statcard', hidden: true },
+    h('div', { class: 'head' }, h('div', null, statTitle, statSub),
+      h('div', { class: 'stat-controls field' }, fnSel, byIn, byList,
+        h('button', { class: 'btn', type: 'button', title: 'Remove this chart', onclick: () => setChart(null) }, 'Remove'))));
+  let statChart = null;
+  fnSel.addEventListener('change', () => { state.chart.fn = fnSel.value; apply(); });
+  byIn.addEventListener('change', () => { state.by = byIn.value.trim(); apply(); });
   const zoomBar = h('div', { class: 'zoom', hidden: true });
   const listHead = h('div', { class: 'loghead' });
   const list = h('div', { class: 'loglist', role: 'list' });
@@ -1479,7 +1531,7 @@ function logsView(params, main, toolbar) {
     class: 'newlines', type: 'button', hidden: true,
     onclick: () => resume(),
   });
-  main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more, patBox));
+  main.append(volCard, zoomBar, statCard, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more, patBox));
   loadSaved();
   patBox.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
   patBox.addEventListener('pointerleave', () => { pointerIn = false; });
@@ -1492,7 +1544,12 @@ function logsView(params, main, toolbar) {
   function apply() {
     Object.assign(state, { q: searchIn.value.trim(), host: hostIn.value.trim(), source: sourceIn.value.trim() });
     drawFiltersBtn();
-    const qs = q({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to, view: state.view === 'patterns' ? 'patterns' : null });
+    const c = state.chart;
+    const qs = q({
+      q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to,
+      view: state.view === 'patterns' ? 'patterns' : null,
+      chart: c ? (c.field ? `${c.fn}:${c.field}` : c.fn) : null, by: c && state.by ? state.by : null,
+    });
     history.replaceState(null, '', '#/logs' + (qs ? '?' + qs : ''));
     drawPatternNote();
     drawSaveBtn();
@@ -1977,7 +2034,8 @@ function logsView(params, main, toolbar) {
     const fieldRow = (k, v, valueEl) => {
       const acts = FIELD_KEY.test(k) ? h('span', { class: 'fact' },
         h('button', { class: 'mini', type: 'button', title: `Only lines where ${k} is this`, onclick: () => addTerm(fieldTerm(k, v)) }, 'Filter'),
-        h('button', { class: 'mini', type: 'button', title: `Leave out lines where ${k} is this`, onclick: () => addTerm(fieldTerm(k, v, true)) }, 'Exclude')) : null;
+        h('button', { class: 'mini', type: 'button', title: `Leave out lines where ${k} is this`, onclick: () => addTerm(fieldTerm(k, v, true)) }, 'Exclude'),
+        chartBtn(k, v)) : null;
       return h('div', null, h('dt', null, k), h('dd', null, valueEl, acts));
     };
     const tags = Object.entries(l.tags || {});
@@ -2005,6 +2063,58 @@ function logsView(params, main, toolbar) {
         h('button', { class: 'btn', type: 'button', onclick: narrow(sourceIn, l.source) }, 'Only this source'),
         copyBtn, jsonBtn),
       ctx);
+  }
+
+  // chartBtn charts a field over time: a measure such as duration_ms by its
+  // p95 or average, anything else as a count of lines split by its value.
+  function chartBtn(k, v) {
+    if (isMeasure(k, v)) {
+      const fn = fieldUnit(k).unit === 'secs' ? 'p95' : 'avg';
+      return h('button', { class: 'mini', type: 'button', title: `Chart ${FN_LABEL[fn]} of ${k} over time`, onclick: () => setChart({ fn, field: k }, '') }, 'Chart');
+    }
+    // A value that's different on every line, such as a request ID, would
+    // give a line per value.
+    if (v.length > 80 || /^[[{]/.test(v) || /^(id|uuid|guid)$|(^|[._-])(trace|span|request|req|correlation|message|event)_?id$/i.test(k)) return null;
+    return h('button', { class: 'mini', type: 'button', title: `Chart how many lines have each ${k} over time`, onclick: () => setChart({ fn: 'count', field: '' }, k) }, 'Count by');
+  }
+
+  function setChart(c, by = '') {
+    state.chart = c;
+    state.by = by;
+    apply();
+    if (c) window.scrollTo({ top: 0 });
+  }
+
+  function statsURL() {
+    return '/api/v1/logs/stats?' + q({ ...filters(), fn: state.chart.fn, field: state.chart.field || null, by: state.by || null });
+  }
+
+  function drawStats(res) {
+    statCard.hidden = !res;
+    if (!res) return;
+    const { fn, field } = state.chart;
+    const u = field && fn !== 'count' ? fieldUnit(field) : { unit: 'num', scale: 1 };
+    if (!statChart || statChart.unit !== u.unit) {
+      statChart?.destroy();
+      statCard.querySelectorAll('.chart, .legend, .note').forEach((el) => el.remove());
+      statChart = new LineChart(statCard, {
+        unit: u.unit,
+        onPick: (t) => { state.from = t; state.to = t + (statChart.range?.step || 60); apply(); },
+      });
+    }
+    const fns = field ? Object.keys(FN_LABEL) : ['count'];
+    fill(fnSel, fns.map((f) => h('option', { value: f, selected: f === fn }, f === 'count' && field ? 'Count' : FN_LABEL[f])));
+    fnSel.hidden = !field;
+    if (document.activeElement !== byIn) byIn.value = state.by;
+    fill(byList, ['host', 'source', 'level', ...(facets?.tags || []), ...(facets?.fields || []).slice(0, 60)].map((x) => h('option', { value: x })));
+    statTitle.textContent = chartLabel(fn, field, state.by);
+    const shown = res.series.length;
+    statSub.textContent = !shown ? `No lines have a number in ${field || 'this field'} in this time range.`
+      : `per ${fmtDuration(res.step)}` + (res.groups > shown ? ` · busiest ${shown} of ${countFmt.format(res.groups)} values` : '');
+    statChart.setData(res.series.map((sr) => ({
+      key: sr.group, label: sr.group || chartLabel(fn, field, ''),
+      points: sr.points.flatMap((v, i) => (v == null ? [] : [[res.from + i * res.step, v * u.scale]])),
+    })), res);
   }
 
   function emptyState() {
@@ -2117,13 +2227,14 @@ function logsView(params, main, toolbar) {
     const my = ++gen;
     const f = filters();
     const wantFacets = !facets || Date.now() - facetsAt > 60000;
-    let res, hist, fc;
+    let res, hist, fc, stats;
     const pats = state.view === 'patterns';
     try {
-      [res, hist, fc] = await Promise.all([
+      [res, hist, fc, stats] = await Promise.all([
         api(pats ? '/api/v1/logs/patterns?' + q({ ...f, limit: 100 }) : '/api/v1/logs?' + q({ ...f, limit: 200 })),
         api('/api/v1/logs/histogram?' + q(f)),
         wantFacets ? api('/api/v1/logs/facets?range=168h') : null,
+        state.chart ? api(statsURL()) : null,
       ]);
     } catch (err) {
       // A search the server can't read: say why next to the box, and keep
@@ -2154,6 +2265,7 @@ function logsView(params, main, toolbar) {
     }
     stale = false;
     drawZoom();
+    drawStats(stats);
     if (pats) {
       patterns = res;
       lines = [];
@@ -2227,7 +2339,7 @@ function logsView(params, main, toolbar) {
   return {
     nav: 'logs',
     destroy() {
-      chart.destroy(); clearInterval(ticker); clearTimeout(typing);
+      chart.destroy(); statChart?.destroy(); clearInterval(ticker); clearTimeout(typing);
       pinSize.disconnect();
       window.removeEventListener('scroll', onScroll);
       document.documentElement.style.removeProperty('--pin-h');
@@ -2236,8 +2348,10 @@ function logsView(params, main, toolbar) {
       if (stale) return full();
       if (state.from) return; // a fixed window doesn't change
       const my = gen;
-      const hist = await api('/api/v1/logs/histogram?' + q(filters()));
-      if (my === gen) drawVolume(hist);
+      const [hist, stats] = await Promise.all([api('/api/v1/logs/histogram?' + q(filters())), state.chart ? api(statsURL()) : null]);
+      if (my !== gen) return;
+      drawVolume(hist);
+      drawStats(stats);
       if (state.view === 'patterns') return refreshPatterns();
       await tail();
     },

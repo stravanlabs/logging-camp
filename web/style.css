@@ -360,6 +360,8 @@ button.chip:hover { color: var(--ink); border-color: var(--accent); }
 .field.grow input.search { width: 100%; }
 .segmented.levels button { display: inline-flex; align-items: center; gap: 5px; }
 .segmented.levels .status svg { width: 10px; height: 10px; }
+.stat-controls { flex-wrap: wrap; justify-content: flex-end; }
+.stat-controls input { width: 180px; }
 .vol-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .vol-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .key.sq { width: 8px; height: 8px; border-radius: 2px; }
@@ -370,6 +372,7 @@ button.chip:hover { color: var(--ink); border-color: var(--accent); }
 .zoom[hidden] { display: none; }
 /* clip, not hidden: hidden would stop the new-lines button sticking */
 .card.logs { margin-top: 12px; overflow: clip; }
+.statcard { margin-top: 12px; }
 /* Takes no space, so the button floats over the list without moving it. */
 .newlines-wrap { position: sticky; top: var(--pin-h, 52px); z-index: 5; height: 0; display: flex; justify-content: center; }
 .newlines {
@@ -639,7 +642,9 @@ table.services { min-width: 760px; }
   .pc .bar { display: none; }
   .ptop { white-space: normal; overflow-wrap: anywhere; }
   .vol-legend { justify-content: flex-start; }
-  .panel .head:has(.vol-legend) { flex-direction: column; }
+  .panel .head:has(.vol-legend), .panel .head:has(.stat-controls) { flex-direction: column; }
+  .stat-controls { width: 100%; justify-content: flex-start; }
+  .stat-controls input { flex: 1; width: auto; }
 }
 @media (max-width: 480px) {
   .top { gap: 6px; padding: 0 10px; }

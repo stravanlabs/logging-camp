@@ -6,6 +6,7 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 - **Server.** Stores points in one SQLite file, and logs and traces in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
 - **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, and an alerts page. Light and dark themes are included.
 - **Structured logs.** JSON, logfmt, Laravel and access-log lines are split into fields you can search, such as `status:>=500` or `path:/api/*`. No parsing rules to write.
+- **Charts from logs.** Any number in your logs can be charted, such as p95 of `duration_ms` split by route, so apps get latency charts without adding metrics.
 - **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
 - **Search that helps.** The search box suggests fields and their common values as you type. Searches can be saved and shared.
 - **Alerts on log searches.** Any search can page you in Slack when it matches too many lines, or too few.
@@ -106,6 +107,12 @@ The Logs page searches every line from every host. It shows a volume chart split
 - **Suggestions.** The search box suggests field names as you type, then the most common values of that field among the lines you're looking at. With the box empty, it lists saved and recent searches.
 - **Saved searches.** The star saves the search, filters and view under a name everyone can see. A saved search can also alert: tick the box and say how many lines in how long should page you.
 - **Help.** The `?` button lists search examples and every field found in your logs.
+
+### Charts from fields
+
+Any field that holds a number can be charted, with no setup. Open a line and click **Chart** next to a field such as `duration_ms`. The Logs page then charts its p95 over time. For numbers that aren't times, it charts the average. You can pick another stat (average, sum, min, max, p50, p90, p95 or p99) and split the chart by any field, such as `route`. **Count by** next to a field like `status_code` charts how many lines have each value. Fields with names ending in `_ms`, `_seconds` or `_bytes` are shown in those units.
+
+Clicking the chart zooms the lines to that moment. The chart follows the search and filters, and its link can be shared.
 
 ### Patterns
 
@@ -257,6 +264,7 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/logs/facets` | Hosts and sources with recent logs, and how much disk logs use. |
 | `GET /api/v1/logs/patterns` | Matching lines grouped by pattern, most common first, with trends. Takes the log filters and `limit`. |
 | `GET /api/v1/logs/values` | The most common values of one field or tag. Takes `key`, the log filters and `limit`. |
+| `GET /api/v1/logs/stats` | Charts a field from matching lines. Takes the log search parameters, plus `fn` (`count`, `avg`, `sum`, `min`, `max`, `p50`, `p90`, `p95` or `p99`), `field`, `by` and `step`. Returns the 8 busiest series. |
 | `GET /api/v1/searches` | Saved searches. |
 | `POST /api/v1/searches`, `PUT /api/v1/searches/{id}` | Saves a search: `name`, `q`, optional `host`, `source`, `level`, `view` and `alert` (`op`, `threshold`, `window`). Needs `Content-Type: application/json`. |
 | `DELETE /api/v1/searches/{id}` | Deletes a saved search. |

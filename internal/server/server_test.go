@@ -330,6 +330,23 @@ func TestLogEndpoints(t *testing.T) {
 		t.Errorf("histogram = %d %s", rec.Code, rec.Body)
 	}
 
+	// Charting a field: count by source, then a missing fn's field.
+	rec = do(t, h, "GET", "/api/v1/logs/stats?range=10m&step=600&fn=count&by=source", nil, nil)
+	var stats struct {
+		Step   int64 `json:"step"`
+		Series []struct {
+			Group  string     `json:"group"`
+			Points []*float64 `json:"points"`
+		} `json:"series"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &stats)
+	if rec.Code != 200 || stats.Step != 600 || len(stats.Series) != 2 || stats.Series[0].Group != "laravel" {
+		t.Errorf("stats = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/api/v1/logs/stats?range=10m&fn=p95", nil, nil); rec.Code != 400 || !strings.Contains(rec.Body.String(), "needs a field") {
+		t.Errorf("stats without field = %d %s", rec.Code, rec.Body)
+	}
+
 	rec = do(t, h, "GET", "/api/v1/logs/context?id="+strconv.FormatInt(all.Lines[1].ID, 10), nil, nil)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "declined") || strings.Contains(rec.Body.String(), "job crashed") {
 		t.Errorf("context = %d %s", rec.Code, rec.Body)

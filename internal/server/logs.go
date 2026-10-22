@@ -165,6 +165,56 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 var histogramSteps = []int64{1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400}
 
+// logStep is the "step" parameter in seconds, or else a round step that
+// gives about 90 buckets across q's range.
+func logStep(r *http.Request, q logstore.Query) (int64, error) {
+	step, err := intParam(r, "step", 0)
+	if err != nil || step > 0 {
+		return step, err
+	}
+	want := (q.To - q.From) / 1000 / 90
+	for _, st := range histogramSteps {
+		if st >= want {
+			return st, nil
+		}
+	}
+	return histogramSteps[len(histogramSteps)-1], nil
+}
+
+// handleLogStats charts a number from matching lines, such as
+// fn=p95&field=duration_ms&by=route, or counts them with fn=count. Each
+// series has one point per bucket, null where it had no lines.
+func (s *Server) handleLogStats(w http.ResponseWriter, r *http.Request) {
+	q, err := s.logQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	step, err := logStep(r, q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	v := r.URL.Query()
+	sq := logstore.StatQuery{Query: q, Fn: v.Get("fn"), Field: strings.TrimSpace(v.Get("field")), By: strings.TrimSpace(v.Get("by")), Step: step * 1000}
+	if sq.Fn == "" {
+		sq.Fn = "count"
+	}
+	res, err := s.logs.Stats(sq, 8)
+	if errors.Is(err, logstore.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), logstore.ErrInvalid.Error()+": "))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": res.From / 1000, "to": q.To / 1000, "step": step, "fn": sq.Fn, "field": sq.Field, "by": sq.By,
+		"groups": res.Groups, "series": res.Series,
+	})
+}
+
 // handleLogHistogram counts matching lines per time bucket and level.
 // Each bucket is [ts, count per level...] in the order of "levels".
 func (s *Server) handleLogHistogram(w http.ResponseWriter, r *http.Request) {
@@ -173,20 +223,10 @@ func (s *Server) handleLogHistogram(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	step, err := intParam(r, "step", 0)
+	step, err := logStep(r, q)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if step <= 0 {
-		want := (q.To - q.From) / 1000 / 90
-		step = histogramSteps[len(histogramSteps)-1]
-		for _, st := range histogramSteps {
-			if st >= want {
-				step = st
-				break
-			}
-		}
 	}
 	buckets, err := s.logs.Histogram(q, step*1000)
 	if errors.Is(err, logstore.ErrInvalid) {

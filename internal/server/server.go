@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/logs/context", s.handleLogContext)
 	read.HandleFunc("GET /api/v1/logs/facets", s.handleLogFacets)
 	read.HandleFunc("GET /api/v1/logs/patterns", s.handleLogPatterns)
+	read.HandleFunc("GET /api/v1/logs/stats", s.handleLogStats)
 	read.HandleFunc("GET /api/v1/logs/values", s.handleLogValues)
 	read.HandleFunc("GET /api/v1/searches", s.handleSearches)
 	read.HandleFunc("GET /api/v1/traces", s.handleTraces)
