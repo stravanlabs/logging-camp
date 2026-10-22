@@ -1351,6 +1351,7 @@ function logsView(params, main, toolbar) {
   const open = new Set(); // expanded line ids
   let held = [];       // new lines waiting while someone reads the list, newest first
   let pointerIn = false;
+  let hoverHolds = true; // off after "new lines" is clicked, until the pointer leaves the list
   let metricHosts = new Set(); // hosts with metrics, to link to
   api('/api/v1/hosts').then((r) => { metricHosts = new Set(r.map((x) => x.name)); drawZoom(); }).catch(() => {});
   let saved = [];      // saved searches, shared by everyone
@@ -1476,7 +1477,7 @@ function logsView(params, main, toolbar) {
     }, label)));
   const newBtn = h('button', {
     class: 'newlines', type: 'button', hidden: true,
-    onclick: () => { flushHeld(); window.scrollTo({ top: 0 }); },
+    onclick: () => resume(),
   });
   main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more, patBox));
   loadSaved();
@@ -1486,7 +1487,7 @@ function logsView(params, main, toolbar) {
   // A mouse over the list means someone is reading it. Touch doesn't
   // count; scrolling down does (see reading).
   list.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
-  list.addEventListener('pointerleave', () => { pointerIn = false; maybeFlush(); });
+  list.addEventListener('pointerleave', () => { pointerIn = false; hoverHolds = true; maybeFlush(); });
 
   function apply() {
     Object.assign(state, { q: searchIn.value.trim(), host: hostIn.value.trim(), source: sourceIn.value.trim() });
@@ -1855,7 +1856,22 @@ function logsView(params, main, toolbar) {
   // reading reports whether someone is looking at the list, in which case
   // new lines wait instead of pushing what they're reading down the page.
   function reading() {
-    return open.size > 0 || pointerIn || String(getSelection()) !== '' || window.scrollY > 40;
+    return open.size > 0 || (pointerIn && hoverHolds) || String(getSelection()) !== '' || window.scrollY > 40;
+  }
+
+  // resume goes back to live: it closes open lines, clears any selection and
+  // shows what was held. A pointer resting on the list doesn't hold lines
+  // again until it leaves the list and comes back.
+  function resume() {
+    for (const d of list.querySelectorAll('.logdetail')) {
+      d.parentElement.querySelector('.logline').setAttribute('aria-expanded', 'false');
+      d.remove();
+    }
+    open.clear();
+    getSelection().removeAllRanges();
+    hoverHolds = false;
+    window.scrollTo({ top: 0 });
+    flushHeld();
   }
 
   function maybeFlush() {
@@ -2010,6 +2026,7 @@ function logsView(params, main, toolbar) {
 
   function drawHead() {
     const live = !state.from && !app.paused;
+    const holding = live && held.length > 0 && state.view === 'lines';
     const order = state.view === 'patterns' ? 'most common first' : 'newest first';
     let count = null;
     if (state.view === 'patterns' && patterns) {
@@ -2027,8 +2044,8 @@ function logsView(params, main, toolbar) {
     }
     fill(listHead,
       h('span', { class: 'head-left' }, viewToggle,
-        h('span', { class: 'livetag' + (live ? ' on' : '') }, h('span', { class: 'pulse', 'aria-hidden': 'true' }),
-          (live ? 'Live, ' : state.from ? 'Fixed time range, ' : 'Paused, ') + order)),
+        h('span', { class: 'livetag' + (live && !holding ? ' on' : '') }, h('span', { class: 'pulse', 'aria-hidden': 'true' }),
+          (holding ? 'Paused while you read, ' : live ? 'Live, ' : state.from ? 'Fixed time range, ' : 'Paused, ') + order)),
       count);
   }
 
