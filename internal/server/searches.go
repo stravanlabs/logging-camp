@@ -18,11 +18,15 @@ import (
 
 func (s *Server) handleSearches(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.SavedSearches()
+	var rows []searchRow
+	if err == nil {
+		rows, err = s.searchRows(list)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"searches": list, "slack": s.cfg.Alerts.SlackWebhook != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"searches": rows, "slack": s.cfg.Alerts.SlackWebhook != ""})
 }
 
 func (s *Server) handleSaveSearch(w http.ResponseWriter, r *http.Request) {

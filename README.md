@@ -141,6 +141,12 @@ The Patterns view groups lines that differ only in numbers, IDs, times, addresse
 
 Each pattern shows how many lines it covers, how many are errors, a trend across the range, and its newest line. A pattern is marked **new** when none of its lines came before the range, so a fresh kind of error stands out. Click a pattern to see its lines, or hide it to see what's left. In the search box, `pattern:<id>` and `-pattern:<id>` do the same.
 
+Saved searches, alerts and pinned charts can name a pattern, and they keep working when an upgrade changes how lines group:
+
+- When the server starts on new grouping rules, it adds the new pattern IDs to every saved search and pin that names a pattern. It keeps the old ID too, so older lines still match.
+- Sometimes one pattern becomes several, as when request lines started grouping by route and status. The search then names each new pattern its recent lines fell into. A new kind of line, such as a route not seen yet, matches none of them. So the search is marked on the Alerts and Logs pages until someone checks it and saves it again.
+- When a saved search's pattern has had no lines for a day, the Alerts and Logs pages say so. The app may have changed how it writes the line; pick the pattern again from a recent line.
+
 ### Logs and metrics together
 
 - A host's page has a Logs panel with its log volume and its most common problems.
@@ -324,9 +330,10 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/logs/context` | The lines around one line from the same source. Takes `id` and `n`. |
 | `GET /api/v1/logs/facets` | Hosts and sources with recent logs, and how much disk logs use. |
 | `GET /api/v1/logs/patterns` | Matching lines grouped by pattern, most common first, with trends. Takes the log filters and `limit`. |
+| `GET /api/v1/logs/patterns/{ids}` | Look up patterns by ID, such as `1a2b3c4d,5e6f7a8b`: their text and newest line, across all stored logs. |
 | `GET /api/v1/logs/values` | The most common values of one field or tag. Takes `key`, the log filters and `limit`. |
 | `GET /api/v1/logs/stats` | Charts a field from matching lines. Takes the log search parameters, plus `fn` (`count`, `avg`, `sum`, `min`, `max`, `p50`, `p90`, `p95` or `p99`), `field`, `by` and `step`. Returns the 8 busiest series. |
-| `GET /api/v1/searches` | Saved searches. |
+| `GET /api/v1/searches` | Saved searches. `split` is set when an upgrade split a search's pattern; `quiet` is set when its patterns have had no lines for a day. |
 | `POST /api/v1/searches`, `PUT /api/v1/searches/{id}` | Saves a search: `name`, `q`, optional `host`, `source`, `level`, `view` and `alert` (`op`, `threshold`, `window`). Needs `Content-Type: application/json`. |
 | `DELETE /api/v1/searches/{id}` | Deletes a saved search. |
 | `GET /api/v1/events` | Deploys, restarts and notes, oldest first. Takes `range` or `from`/`to`, and `host` for the events on that host's charts. |

@@ -1126,7 +1126,12 @@ const OP_WORDS = { '>': 'More than', '>=': 'At least', '<': 'Fewer than', '<=': 
 // status:>=500 in 5m.
 function logCondition(op, threshold, query, window, href) {
   return h('span', null, `${OP_WORDS[op] || op} ${countFmt.format(threshold)} line${threshold === 1 ? '' : 's'} matching `,
-    h('a', { href, class: 'mono' }, query || 'anything'), ` in ${window}`);
+    h('a', { href, class: 'mono', title: query }, shortQuery(query) || 'anything'), ` in ${window}`);
+}
+
+// shortQuery shows a long list of pattern IDs as its first and a count.
+function shortQuery(query) {
+  return (query || '').replace(/\b(pattern:[0-9a-f]{8})((?:,[0-9a-f]{8}){2,})/g, (_, first, rest) => `${first} +${rest.split(',').length - 1} more`);
 }
 
 // ---------- uptime ----------
@@ -1277,6 +1282,26 @@ function whenFmt(ts) {
   return sameDay(d, new Date()) ? timeFmt.format(d) : `${dayFmt.format(d)}, ${timeFmt.format(d)}`;
 }
 
+// quietNote says a search's patterns have had no lines for a day, given
+// the newest one in ms (0 when none is stored). The app may have changed
+// how it writes the line.
+function quietNote(last, short) {
+  const text = last ? `No lines with this pattern since ${whenFmt(last / 1000)}` : 'No lines with this pattern are stored';
+  return h('span', {
+    class: 'quiet-note',
+    title: "If that's unexpected, the app may have changed how it writes this line. Open the search and pick the pattern again from a recent line.",
+  }, short ? (last ? `no lines since ${whenFmt(last / 1000)}` : 'no lines stored') : text);
+}
+
+// splitNote says an upgrade split a saved search's pattern into several,
+// at ts in unix seconds. Saving the search again clears it.
+function splitNote(ts) {
+  return h('span', {
+    class: 'quiet-note',
+    title: 'The search now names each new pattern its lines fell into. A new kind of line that would have joined the old pattern, such as a route not seen yet, matches none of them.',
+  }, `An upgrade on ${dayFmt.format(new Date(ts * 1000))} split this pattern. Check the search, then save it again.`);
+}
+
 function alertsView(main) {
   document.title = 'Alerts · underdog';
   const body = h('div');
@@ -1404,7 +1429,8 @@ function alertsView(main) {
           a.searches.map((ss) => h('tr', null,
             h('td', null, ss.name, h('span', { class: 'chip saved-chip', title: 'Set up from the Logs page' }, 'saved search')),
             h('td', null, logCondition(ss.alert.op, ss.alert.threshold, ss.q, ss.alert.window,
-              '#/logs?' + q({ q: ss.q, host: ss.host, source: ss.source, level: ss.level, view: ss.view }))),
+              '#/logs?' + q({ q: ss.q, host: ss.host, source: ss.source, level: ss.level, view: ss.view })),
+            ss.quiet ? quietNote(ss.quiet.last) : null, ss.split ? splitNote(ss.split) : null),
             h('td', null, 'Immediately'),
             h('td', { class: 'muted' }, [ss.host ? `host ${ss.host}` : 'All hosts', ss.source && `source ${ss.source}`, ss.level && `level ${ss.level}`].filter(Boolean).join(', ')),
             muteCell(ss.name))))));
@@ -1414,7 +1440,7 @@ function alertsView(main) {
           h('thead', null, h('tr', null, ['', 'Rule', 'Where', 'Fired', 'Lasted'].map((t) => h('th', null, t)))),
           h('tbody', null, hist.incidents.map((x) => {
             const d = x.detail || {};
-            const where = d.kind === 'logs' ? h('a', { href: d.link, class: 'mono' }, d.query || 'all logs')
+            const where = d.kind === 'logs' ? h('a', { href: d.link, class: 'mono', title: d.query }, shortQuery(d.query) || 'all logs')
               : d.kind === 'check' ? h('a', { href: '#/uptime' }, x.host)
                 : h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host);
             return h('tr', null,
@@ -2173,6 +2199,7 @@ function logsView(params, main, toolbar) {
       slackOn = r.slack;
     } catch { /* the star still works; the list comes next time */ }
     drawSaveBtn();
+    drawPatternNote(); // it says when the saved search's pattern split
   }
 
   function openSaved(ss) {
@@ -2272,26 +2299,34 @@ function logsView(params, main, toolbar) {
   }
 
   // drawPatternNote spells out pattern: terms in the search, which are
-  // otherwise just IDs, with a button to drop each.
+  // otherwise just IDs, with a button to drop each. A term whose patterns
+  // have had no lines for a day says so.
   async function drawPatternNote() {
-    const terms = state.q.split(/\s+/).map((t) => t.match(/^(-?)pattern:([0-9a-f]{8})$/)).filter(Boolean);
+    const asked = state.q;
+    const terms = asked.split(/\s+/).map((t) => t.match(/^(-?)pattern:([0-9a-f]{8}(?:,[0-9a-f]{8})*)$/)).filter(Boolean);
     patNote.hidden = !terms.length;
     if (!terms.length) return;
-    const missing = terms.map((m) => m[2]).filter((id) => !templates.has(id));
-    if (missing.length) {
-      try {
-        const r = await api('/api/v1/logs/patterns?' + q({ q: 'pattern:' + missing.join(','), range: '168h', limit: missing.length }));
-        for (const p of r.patterns) templates.set(p.id, p.template);
-      } catch { /* the note just shows the ID */ }
-      missing.forEach((id) => { if (!templates.has(id)) templates.set(id, null); });
-    }
-    fill(patNote, terms.map((m) => h('span', { class: 'chip pattern-chip' },
-      h('span', { class: 'muted' }, m[1] ? 'Hiding lines like ' : 'Only lines like '),
-      templates.get(m[2]) != null ? templateEl(templates.get(m[2])) : h('span', { class: 'tpl' }, m[2]),
-      h('button', {
-        class: 'x', type: 'button', 'aria-label': 'Remove this filter', title: 'Remove',
-        onclick: () => { searchIn.value = searchIn.value.split(/\s+/).filter((t) => t !== m[0]).join(' '); apply(); },
-      }, '×'))));
+    const ids = [...new Set(terms.flatMap((m) => m[2].split(',')))].slice(0, 100);
+    const seen = new Map(); // pattern id -> its newest stored line, ms
+    try {
+      const r = await api('/api/v1/logs/patterns/' + ids.join(','));
+      for (const p of r.patterns) { templates.set(p.id, p.template); seen.set(p.id, p.last); }
+    } catch { /* the note just shows the IDs */ }
+    if (state.q !== asked) return;
+    fill(patNote, terms.map((m) => {
+      const list = m[2].split(',');
+      const tpls = list.slice(0, 3).map((id) => templates.has(id) ? templateEl(templates.get(id)) : h('span', { class: 'tpl' }, id));
+      const last = Math.max(0, ...list.map((id) => seen.get(id) || 0));
+      return h('span', { class: 'chip pattern-chip' },
+        h('span', { class: 'muted' }, m[1] ? 'Hiding lines like ' : 'Only lines like '),
+        tpls.flatMap((el, i) => (i ? [h('span', { class: 'muted' }, ' or '), el] : [el])),
+        list.length > 3 ? h('span', { class: 'muted' }, ` or ${list.length - 3} more`) : null,
+        !m[1] && last < Date.now() - 864e5 ? quietNote(last, true) : null,
+        h('button', {
+          class: 'x', type: 'button', 'aria-label': 'Remove this filter', title: 'Remove',
+          onclick: () => { searchIn.value = searchIn.value.split(/\s+/).filter((t) => t !== m[0]).join(' '); apply(); },
+        }, '×'));
+    }), matchSaved()?.split ? splitNote(matchSaved().split) : null);
   }
   function clearAll() {
     searchIn.value = hostIn.value = sourceIn.value = '';

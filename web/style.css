@@ -565,13 +565,18 @@ mark { background: color-mix(in srgb, var(--warning) 38%, transparent); color: i
   .pa { opacity: 0; transition: opacity 0.1s; }
   .patline:hover .pa, .pa:focus-within { opacity: 1; }
 }
-.pattern-note { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
+.pattern-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; min-width: 0; }
 .pattern-note[hidden] { display: none; }
-.pattern-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 2px 2px 9px; font: 12px var(--mono); }
+.pattern-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 2px 2px 2px 9px; font: 12px var(--mono); }
 .pattern-chip .tpl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pattern-chip .muted { font-family: var(--sans); white-space: nowrap; }
 .pattern-chip .x { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 6px; }
 .pattern-chip .x:hover { color: var(--ink); }
+.quiet-note { display: inline-flex; align-items: center; gap: 6px; font: 12.5px var(--sans); color: var(--muted); white-space: nowrap; max-width: 100%; }
+.quiet-note::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
+td > .quiet-note, .pattern-note > .quiet-note { display: flex; margin-top: 4px; white-space: normal; }
+.pattern-note > .quiet-note { flex-basis: 100%; margin-top: 0; }
+.pattern-chip .quiet-note { font-size: 12px; margin-left: 4px; }
 
 /* Traces */
 .card-head {

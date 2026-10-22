@@ -129,6 +129,12 @@ func requestPath(v string) string {
 	return maskTokens(cut(v, 120))
 }
 
+// PatternVersion numbers the grouping rules. Raise it whenever a change to
+// Pattern makes lines already stored group differently: saved searches
+// and pins name patterns by ID, and the server moves them to the new IDs
+// when it starts on a new version.
+const PatternVersion = 1
+
 // PatternID names a pattern in a few bytes, the same on every day and every
 // server. It is never 0, which marks a line not yet grouped.
 func PatternID(pattern string) uint32 {

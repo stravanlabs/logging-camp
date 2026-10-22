@@ -21,6 +21,9 @@ type SavedSearch struct {
 	View    string       `json:"view,omitempty"`  // "patterns", or empty for lines
 	Alert   *SearchAlert `json:"alert,omitempty"`
 	Created int64        `json:"created"`
+	// Split is when an upgrade split the search's pattern into several,
+	// unix seconds; 0 if none did. Saving the search again clears it.
+	Split int64 `json:"split,omitempty"`
 }
 
 // SearchAlert fires when a saved search matches more (or fewer) lines than
@@ -44,7 +47,7 @@ var (
 	ErrDuplicate = errors.New("a saved search with that name already exists")
 )
 
-const savedCols = `id, name, query, host, source, levels, view, alert, created`
+const savedCols = `id, name, query, host, source, levels, view, alert, created, split`
 
 // SavedSearches lists saved searches by name.
 func (s *Store) SavedSearches() ([]SavedSearch, error) {
@@ -67,7 +70,7 @@ func (s *Store) SavedSearches() ([]SavedSearch, error) {
 func scanSaved(row interface{ Scan(...any) error }) (SavedSearch, error) {
 	var ss SavedSearch
 	var alert string
-	if err := row.Scan(&ss.ID, &ss.Name, &ss.Query, &ss.Host, &ss.Source, &ss.Levels, &ss.View, &alert, &ss.Created); err != nil {
+	if err := row.Scan(&ss.ID, &ss.Name, &ss.Query, &ss.Host, &ss.Source, &ss.Levels, &ss.View, &alert, &ss.Created, &ss.Split); err != nil {
 		return ss, err
 	}
 	if alert != "" {
@@ -81,6 +84,7 @@ func scanSaved(row interface{ Scan(...any) error }) (SavedSearch, error) {
 
 // SaveSearch adds a saved search, or replaces the one with the same ID.
 func (s *Store) SaveSearch(ss SavedSearch, now time.Time) (SavedSearch, error) {
+	ss.Split = 0 // saved again, so someone has looked at it
 	alert := ""
 	if ss.Alert != nil {
 		b, _ := json.Marshal(ss.Alert)
@@ -99,7 +103,7 @@ func (s *Store) SaveSearch(ss SavedSearch, now time.Time) (SavedSearch, error) {
 		}
 	} else {
 		var res sql.Result
-		res, err = s.db.Exec(`UPDATE saved_searches SET name = ?, query = ?, host = ?, source = ?, levels = ?, view = ?, alert = ? WHERE id = ?`,
+		res, err = s.db.Exec(`UPDATE saved_searches SET name = ?, query = ?, host = ?, source = ?, levels = ?, view = ?, alert = ?, split = 0 WHERE id = ?`,
 			ss.Name, ss.Query, ss.Host, ss.Source, ss.Levels, ss.View, alert, ss.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
@@ -126,4 +130,94 @@ func (s *Store) DeleteSearch(id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// RewriteSearches passes the search text of every saved search and pinned
+// log chart through rewrite, keeps what changed, and says how many did.
+// A saved search that rewrite says split is marked Split at now.
+func (s *Store) RewriteSearches(rewrite func(string) (string, bool), now int64) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	type change struct {
+		sql   string
+		value any
+		id    int64
+	}
+	var changes []change
+	n := 0 // searches and pins changed
+	rows, err := tx.Query(`SELECT id, query FROM saved_searches`)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var id int64
+		var q string
+		if err := rows.Scan(&id, &q); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		to, split := rewrite(q)
+		if to != q {
+			changes = append(changes, change{`UPDATE saved_searches SET query = ? WHERE id = ?`, to, id})
+		}
+		if split {
+			changes = append(changes, change{`UPDATE saved_searches SET split = ? WHERE id = ?`, now, id})
+		}
+		if to != q || split {
+			n++
+		}
+	}
+	rows.Close()
+	rows, err = tx.Query(`SELECT id, params FROM pins WHERE kind IN ('logs', 'logstat')`)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var params map[string]string
+		if json.Unmarshal([]byte(raw), &params) != nil || params["q"] == "" {
+			continue
+		}
+		if to, _ := rewrite(params["q"]); to != params["q"] {
+			params["q"] = to
+			b, _ := json.Marshal(params)
+			changes = append(changes, change{`UPDATE pins SET params = ? WHERE id = ?`, string(b), id})
+			n++
+		}
+	}
+	rows.Close()
+	for _, c := range changes {
+		if _, err := tx.Exec(c.sql, c.value, c.id); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit()
+}
+
+// Meta reads a note the server keeps about itself; "" when there's none.
+func (s *Store) Meta(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetMeta records a note the server keeps about itself.
+func (s *Store) SetMeta(key, value string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }

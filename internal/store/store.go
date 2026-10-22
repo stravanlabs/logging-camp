@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 	levels  TEXT NOT NULL DEFAULT '',
 	view    TEXT NOT NULL DEFAULT '',
 	alert   TEXT NOT NULL DEFAULT '', -- JSON SearchAlert, or empty
-	created INTEGER NOT NULL
+	created INTEGER NOT NULL,
+	split   INTEGER NOT NULL DEFAULT 0 -- when an upgrade split its pattern
 );
 CREATE TABLE IF NOT EXISTS events (
 	id      INTEGER PRIMARY KEY,
@@ -116,6 +117,10 @@ CREATE TABLE IF NOT EXISTS versions (
 	seen    INTEGER NOT NULL,
 	PRIMARY KEY (service, env)
 );
+CREATE TABLE IF NOT EXISTS meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 `
 
 type Series struct {
@@ -166,6 +171,10 @@ func Open(file string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: create schema: %w", err)
 	}
+	if err := addColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: add columns: %w", err)
+	}
 	s := &Store{
 		db:     db,
 		ids:    map[string]int64{},
@@ -186,6 +195,25 @@ func Open(file string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// addColumns brings a file written by an older version up to date with
+// columns added since.
+func addColumns(db *sql.DB) error {
+	for _, c := range []struct{ table, col, def string }{
+		{"saved_searches", "split", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var has bool
+		if err := db.QueryRow(`SELECT count(*) > 0 FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&has); err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` ` + c.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 func seriesKey(metric, host, tags string) string { return metric + "\x00" + host + "\x00" + tags }
 

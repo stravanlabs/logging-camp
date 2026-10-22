@@ -47,6 +47,7 @@ func ftsFromTerms(terms []term) ftsParts {
 type term struct {
 	text           string
 	phrase, negate bool
+	at, end        int // where the whole term sits in the search, in runes
 }
 
 func splitTerms(s string) []term {
@@ -57,7 +58,7 @@ func splitTerms(s string) []term {
 			i++
 			continue
 		}
-		var t term
+		t := term{at: i}
 		if rs[i] == '-' && i+1 < len(rs) && !unicode.IsSpace(rs[i+1]) {
 			t.negate = true
 			i++
@@ -83,6 +84,7 @@ func splitTerms(s string) []term {
 			t.text = string(rs[i:j])
 			i = j
 		}
+		t.end = min(i, len(rs))
 		out = append(out, t)
 	}
 	return out

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,9 @@ func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.S
 
 // Run serves HTTP and runs the alerting and retention loops until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
+	if err := s.movePatterns(); err != nil {
+		s.log.Error("move saved searches to new log patterns", "err", err)
+	}
 	srv := &http.Server{
 		Addr:              s.cfg.Listen,
 		Handler:           s.Handler(),
@@ -166,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/logs/context", s.handleLogContext)
 	read.HandleFunc("GET /api/v1/logs/facets", s.handleLogFacets)
 	read.HandleFunc("GET /api/v1/logs/patterns", s.handleLogPatterns)
+	read.HandleFunc("GET /api/v1/logs/patterns/{ids}", s.handlePatternsSeen)
 	read.HandleFunc("GET /api/v1/logs/stats", s.handleLogStats)
 	read.HandleFunc("GET /api/v1/logs/values", s.handleLogValues)
 	read.HandleFunc("GET /api/v1/searches", s.handleSearches)
@@ -459,11 +464,10 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	alerting := []store.SavedSearch{}
-	for _, ss := range searches {
-		if ss.Alert != nil {
-			alerting = append(alerting, ss)
-		}
+	alerting, err := s.searchRows(slices.DeleteFunc(searches, func(ss store.SavedSearch) bool { return ss.Alert == nil }))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	checks, err := s.store.Checks()
 	if err != nil {
