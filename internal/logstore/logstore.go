@@ -847,6 +847,37 @@ func (s *Store) Histogram(q Query, step int64) ([]Bucket, error) {
 	return out, nil
 }
 
+// Count returns how many lines match q.
+func (s *Store) Count(q Query) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, err := s.compile(q)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, d := range s.daysIn(q.From, q.To) {
+		clause, args, ok := d.where(q, c)
+		if !ok {
+			continue
+		}
+		var n int
+		if err := d.db.QueryRow(`SELECT count(*) FROM lines WHERE `+clause, args...).Scan(&n); err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// Check reports whether q's search text can be read, without running it.
+func (s *Store) Check(q Query) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, err := s.compile(q)
+	return err
+}
+
 // Context returns up to n lines before and after a line from the same
 // stream, oldest first, so a match can be read where it happened.
 func (s *Store) Context(id int64, n int) ([]Line, error) {

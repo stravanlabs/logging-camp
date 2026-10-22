@@ -79,9 +79,14 @@ type AlertConfig struct {
 	Rules         []Rule        `yaml:"rules"`
 }
 
+// Rule is an alert rule from the config file. It watches a metric, or with
+// Logs set, how many lines match a log search within Window.
 type Rule struct {
-	Name      string            `yaml:"name" json:"name"`
-	Metric    string            `yaml:"metric" json:"metric"`
+	Name   string        `yaml:"name" json:"name"`
+	Metric string        `yaml:"metric" json:"metric,omitempty"`
+	Logs   string        `yaml:"logs" json:"logs,omitempty"`
+	Window time.Duration `yaml:"window" json:"window,omitempty"`
+
 	Host      string            `yaml:"host" json:"host,omitempty"`
 	Tags      map[string]string `yaml:"tags" json:"tags,omitempty"`
 	Op        string            `yaml:"op" json:"op"`
@@ -155,6 +160,11 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Alerts.EvalInterval <= 0 {
 		cfg.Alerts.EvalInterval = def.Alerts.EvalInterval
 	}
+	for i := range cfg.Alerts.Rules {
+		if r := &cfg.Alerts.Rules[i]; r.Logs != "" && r.Window <= 0 {
+			r.Window = 5 * time.Minute
+		}
+	}
 	if cfg.Logs.Retention <= 0 {
 		cfg.Logs.Retention = cfg.Retention
 	}
@@ -212,8 +222,8 @@ func (c Config) validate() error {
 	}
 	seen := map[string]bool{}
 	for i, r := range c.Alerts.Rules {
-		if r.Name == "" || r.Metric == "" {
-			return fmt.Errorf("alert rule %d: name and metric are required", i+1)
+		if r.Name == "" || (r.Metric == "") == (r.Logs == "") {
+			return fmt.Errorf("alert rule %d: needs a name, and either a metric or a logs search", i+1)
 		}
 		if seen[r.Name] {
 			return fmt.Errorf("alert rule %q: duplicate name", r.Name)

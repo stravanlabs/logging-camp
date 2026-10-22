@@ -136,13 +136,31 @@ function icon(name) {
     firing: '<path d="M6 1 11.2 10.5H.8Z" fill="currentColor"/>',
     sun: '<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.4 1.4M11.6 11.6 13 13M3 13l1.4-1.4M11.6 4.4 13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>',
     moon: '<path d="M13.5 9.6A5.7 5.7 0 0 1 6.4 2.5a5.7 5.7 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>',
+    star: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
+    starred: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
+    bell: '<path d="M4 6.8a4 4 0 0 1 8 0c0 2.9 1 4 1.6 4.6H2.4C3 10.8 4 9.7 4 6.8ZM6.4 13.4a1.7 1.7 0 0 0 3.2 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
   };
-  const vb = name === 'sun' || name === 'moon' ? '0 0 16 16' : '0 0 12 12';
+  const vb = ['sun', 'moon', 'star', 'starred', 'bell'].includes(name) ? '0 0 16 16' : '0 0 12 12';
   const el = document.createElementNS(SVGNS, 'svg');
   el.setAttribute('viewBox', vb);
   el.setAttribute('aria-hidden', 'true');
   el.innerHTML = paths[name]; // static markup above, never data
   return el;
+}
+
+// confirmClick asks for a second click before something that can't be
+// undone, instead of a browser dialog.
+function confirmClick(e, act) {
+  const btn = e.currentTarget;
+  if (!btn.hasAttribute('data-armed')) {
+    const text = btn.textContent;
+    btn.setAttribute('data-armed', '');
+    btn.textContent = 'Click again to confirm';
+    btn.disarm = setTimeout(() => { btn.removeAttribute('data-armed'); btn.textContent = text; }, 4000);
+    return;
+  }
+  clearTimeout(btn.disarm);
+  act();
 }
 
 function status(kind, label) {
@@ -822,6 +840,15 @@ function exploreView(params, main, toolbar) {
   };
 }
 
+const OP_WORDS = { '>': 'More than', '>=': 'At least', '<': 'Fewer than', '<=': 'At most', '==': 'Exactly', '!=': 'Other than' };
+
+// logCondition reads a log alert in words: More than 20 lines matching
+// status:>=500 in 5m.
+function logCondition(op, threshold, query, window, href) {
+  return h('span', null, `${OP_WORDS[op] || op} ${countFmt.format(threshold)} line${threshold === 1 ? '' : 's'} matching `,
+    h('a', { href, class: 'mono' }, query || 'anything'), ` in ${window}`);
+}
+
 function alertsView(main) {
   document.title = 'Alerts · underdog';
   const body = h('div');
@@ -832,6 +859,16 @@ function alertsView(main) {
       const a = await api('/api/v1/alerts');
       const active = a.active.length
         ? h('ul', { class: 'card list' }, a.active.map((x) => {
+          if (x.kind === 'logs') {
+            return h('li', null,
+              x.state === 'firing' ? status('firing', 'Firing') : status('pending', 'Pending'),
+              h('span', { class: 'what' }, x.rule),
+              h('a', { href: x.link, class: 'mono' }, x.query || 'all logs'),
+              x.host ? h('span', { class: 'chip' }, 'host ' + x.host) : null,
+              h('span', { class: 'muted' }, `${countFmt.format(x.value)} line${x.value === 1 ? '' : 's'} in the last ${x.window} (${x.op} ${countFmt.format(x.threshold)})`),
+              h('span', { class: 'grow' }),
+              h('span', { class: 'muted' }, 'for ' + fmtDuration(Date.now() / 1000 - x.since)));
+          }
           const tags = Object.entries(x.tags || {}).map(([k, v]) => `${k}:${v}`).join(', ');
           const detail = x.rule === 'Host down'
             ? `No data for ${fmtDuration(x.value)}`
@@ -853,15 +890,24 @@ function alertsView(main) {
           h('tr', null, h('td', null, 'Host down'), h('td', { class: 'muted' }, `No data for longer than ${a.host_down_after}`), h('td', null, '–'), h('td', { class: 'muted' }, 'All hosts')),
           a.rules.map((r) => h('tr', null,
             h('td', null, r.name),
-            h('td', null, h('span', { class: 'mono' }, `${r.metric} ${r.op} ${r.threshold}`)),
+            h('td', null, r.logs
+              ? logCondition(r.op, r.threshold, r.logs, fmtDuration(r.window / 1e9), '#/logs?' + q({ q: r.logs, host: r.host }))
+              : h('span', { class: 'mono' }, `${r.metric} ${r.op} ${r.threshold}`)),
             h('td', null, r.for ? fmtDuration(r.for / 1e9) : 'Immediately'),
-            h('td', { class: 'muted' }, [r.host ? `host ${r.host}` : 'All hosts', ...Object.entries(r.tags || {}).map(([k, v]) => `${k}:${v}`)].join(', ')))))));
+            h('td', { class: 'muted' }, [r.host ? `host ${r.host}` : 'All hosts', ...Object.entries(r.tags || {}).map(([k, v]) => `${k}:${v}`)].join(', ')))),
+          a.searches.map((ss) => h('tr', null,
+            h('td', null, ss.name, h('span', { class: 'chip saved-chip', title: 'Set up from the Logs page' }, 'saved search')),
+            h('td', null, logCondition(ss.alert.op, ss.alert.threshold, ss.q, ss.alert.window,
+              '#/logs?' + q({ q: ss.q, host: ss.host, source: ss.source, level: ss.level, view: ss.view }))),
+            h('td', null, 'Immediately'),
+            h('td', { class: 'muted' }, [ss.host ? `host ${ss.host}` : 'All hosts', ss.source && `source ${ss.source}`, ss.level && `level ${ss.level}`].filter(Boolean).join(', ')))))));
 
       fill(body,
         h('h2', { class: 'section-title' }, `Active (${a.active.length})`), active,
         h('h2', { class: 'section-title' }, 'Rules'), rules,
         h('p', { class: 'muted', style: 'font-size:12.5px' },
-          a.slack ? 'Notifications go to Slack.' : 'Slack is not configured, so alerts only appear here and in the server log. Set alerts.slack_webhook in the config.'));
+          a.slack ? 'Notifications go to Slack.' : 'Slack is not configured, so alerts only appear here and in the server log. Set alerts.slack_webhook in the config.',
+          ' To alert on log lines, search on the Logs page, then use the star to save the search with an alert.'));
     },
   };
 }
@@ -1192,6 +1238,9 @@ function logsView(params, main, toolbar) {
   const open = new Set(); // expanded line ids
   let held = [];       // new lines waiting while someone reads the list, newest first
   let pointerIn = false;
+  let saved = [];      // saved searches, shared by everyone
+  let slackOn = false;
+  let loadedSaved = null; // the saved search last opened, to offer updating it
   let patterns = null; // the last patterns response
   let newOnly = false; // show only patterns that are new in this range
   const templates = new Map(); // pattern id -> template, for the search note
@@ -1240,6 +1289,7 @@ function logsView(params, main, toolbar) {
       clearTimeout(typing);
       closeSuggest();
       apply();
+      remember();
     } else if (e.key === 'Escape' && open) {
       e.preventDefault();
       closeSuggest();
@@ -1247,7 +1297,7 @@ function logsView(params, main, toolbar) {
   });
   searchIn.addEventListener('focus', () => suggest());
   searchIn.addEventListener('click', () => suggest());
-  searchIn.addEventListener('blur', () => closeSuggest());
+  searchIn.addEventListener('blur', () => { closeSuggest(); remember(); });
   hostIn.addEventListener('change', apply);
   sourceIn.addEventListener('change', apply);
 
@@ -1256,6 +1306,11 @@ function logsView(params, main, toolbar) {
   const help = h('div', { class: 'search-help', hidden: true });
   const searchErr = h('div', { class: 'search-error', role: 'alert', hidden: true });
   const patNote = h('div', { class: 'pattern-note', hidden: true });
+  const savePanel = h('div', { class: 'save-panel', hidden: true });
+  const saveBtn = h('button', {
+    class: 'icon-btn save-toggle', type: 'button', 'aria-expanded': 'false',
+    onclick: () => { savePanel.hidden = !savePanel.hidden; saveBtn.setAttribute('aria-expanded', String(!savePanel.hidden)); drawSavePanel(); },
+  });
   const helpBtn = h('button', {
     class: 'btn help-toggle', type: 'button', 'aria-expanded': 'false', 'aria-label': 'Search help', title: 'Search help',
     onclick: () => { help.hidden = !help.hidden; helpBtn.setAttribute('aria-expanded', String(!help.hidden)); drawHelp(); },
@@ -1268,12 +1323,12 @@ function logsView(params, main, toolbar) {
   toolbar.append(
     rangePicker(() => { state.from = state.to = null; apply(); }),
     h('div', { class: 'field grow search-wrap' }, searchIn, suggestBox),
-    helpBtn, filtersBtn,
+    saveBtn, helpBtn, filtersBtn,
     h('div', { class: 'more-filters' },
       h('label', { class: 'field' }, 'Host', hostIn, hostList),
       h('label', { class: 'field' }, 'Source', sourceIn, sourceList),
       levelGroup),
-    searchErr, patNote, help);
+    searchErr, patNote, savePanel, help);
   drawFiltersBtn();
 
   // Remember how tall the pinned bars are, so the new-lines button can sit
@@ -1309,6 +1364,7 @@ function logsView(params, main, toolbar) {
     onclick: () => { flushHeld(); window.scrollTo({ top: 0 }); },
   });
   main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more, patBox));
+  loadSaved();
   patBox.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
   patBox.addEventListener('pointerleave', () => { pointerIn = false; });
   showView();
@@ -1323,6 +1379,7 @@ function logsView(params, main, toolbar) {
     const qs = q({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to, view: state.view === 'patterns' ? 'patterns' : null });
     history.replaceState(null, '', '#/logs' + (qs ? '?' + qs : ''));
     drawPatternNote();
+    drawSaveBtn();
     stale = true;
     refresh();
   }
@@ -1406,11 +1463,34 @@ function logsView(params, main, toolbar) {
     const items = rank(values, typed, (v) => v.value).filter((v) => v.value !== typed).slice(0, 10);
     showSuggest(items.map((v) => ({
       label: fieldTerm(key, v.value, neg === '-'), hint: v.count != null ? countFmt.format(v.count) : '',
-      take: () => { replaceToken(tok, fieldTerm(key, v.value, neg === '-')); closeSuggest(); clearTimeout(typing); apply(); },
+      take: () => { replaceToken(tok, fieldTerm(key, v.value, neg === '-')); closeSuggest(); clearTimeout(typing); apply(); remember(); },
     })));
   }
 
-  function emptySuggestions() { return []; }
+  // With nothing typed, the box offers saved and recent searches.
+  function emptySuggestions() {
+    const out = [];
+    if (saved.length) {
+      out.push({ header: 'Saved searches' });
+      for (const ss of saved) {
+        out.push({
+          label: h('span', null, ss.alert ? h('span', { class: 'sg-bell', title: 'Alerts on this search' }, icon('bell')) : null, h('span', { class: 'sg-name' }, ss.name)),
+          hint: savedSummary(ss), take: () => { closeSuggest(); openSaved(ss); },
+        });
+      }
+    }
+    const recent = recentSearches().filter((r) => r !== state.q);
+    if (recent.length) {
+      out.push({ header: 'Recent' });
+      for (const r of recent) {
+        out.push({
+          label: r, take: () => { searchIn.value = r; closeSuggest(); apply(); remember(); },
+          remove: () => { store('recentSearches', recentSearches().filter((x) => x !== r)); suggest(); },
+        });
+      }
+    }
+    return out;
+  }
 
   function showSuggest(items) {
     sugg = items;
@@ -1452,6 +1532,118 @@ function logsView(params, main, toolbar) {
     suggestSeq++;
     sugg = [];
     drawSuggest();
+  }
+
+  // ---- Saved and recent searches ----
+  function recentSearches() {
+    const r = store('recentSearches');
+    return Array.isArray(r) ? r.filter((x) => typeof x === 'string').slice(0, 8) : [];
+  }
+
+  function remember() {
+    const v = searchIn.value.trim();
+    if (!v || /:$/.test(v)) return;
+    store('recentSearches', [v, ...recentSearches().filter((x) => x !== v)].slice(0, 8));
+  }
+
+  const searchKey = (o) => [o.q || '', o.host || '', o.source || '', (o.level || '').split(',').filter(Boolean).sort().join(','), o.view || ''].join('\x00');
+  const currentSearch = () => ({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), view: state.view === 'patterns' ? 'patterns' : '' });
+  const matchSaved = () => saved.find((ss) => searchKey(ss) === searchKey(currentSearch()));
+
+  function savedSummary(ss) {
+    const parts = [ss.q, ss.host && 'host:' + ss.host, ss.source && 'source:' + ss.source, ss.level && 'level:' + ss.level, ss.view === 'patterns' && 'patterns'];
+    return parts.filter(Boolean).join(' ') || 'all logs';
+  }
+
+  async function loadSaved() {
+    try {
+      const r = await api('/api/v1/searches');
+      saved = r.searches;
+      slackOn = r.slack;
+    } catch { /* the star still works; the list comes next time */ }
+    drawSaveBtn();
+  }
+
+  function openSaved(ss) {
+    searchIn.value = ss.q || '';
+    hostIn.value = ss.host || '';
+    sourceIn.value = ss.source || '';
+    state.levels = new Set((ss.level || '').split(',').filter(Boolean));
+    levelGroup.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(state.levels.has(LEVELS[i].key))));
+    loadedSaved = ss.id;
+    setView(ss.view === 'patterns' ? 'patterns' : 'lines', false);
+    apply();
+  }
+
+  function drawSaveBtn() {
+    const m = matchSaved();
+    fill(saveBtn, icon(m ? 'starred' : 'star'));
+    saveBtn.classList.toggle('on', !!m);
+    const label = m ? `Saved as “${m.name}”` : 'Save this search';
+    saveBtn.setAttribute('aria-label', label);
+    saveBtn.title = label;
+    if (!savePanel.hidden) drawSavePanel();
+  }
+
+  function drawSavePanel() {
+    if (savePanel.hidden) return;
+    const m = matchSaved();
+    const prev = !m && loadedSaved ? saved.find((ss) => ss.id === loadedSaved) : null;
+    const cur = currentSearch();
+    const alertOn = h('input', { type: 'checkbox', checked: !!m?.alert });
+    const op = h('select', { 'aria-label': 'More or fewer' },
+      h('option', { value: '>' }, 'more than'), h('option', { value: '<' }, 'fewer than'));
+    op.value = m?.alert?.op || '>';
+    const threshold = h('input', { type: 'number', min: '0', step: '1', value: String(m?.alert?.threshold ?? 10), 'aria-label': 'Number of lines', style: 'width:80px' });
+    const windowSel = h('select', { 'aria-label': 'Time window' },
+      [['1m', '1 minute'], ['5m', '5 minutes'], ['15m', '15 minutes'], ['1h', '1 hour'], ['24h', '24 hours']].map(([v, l]) => h('option', { value: v }, l)));
+    windowSel.value = m?.alert?.window || '5m';
+    const alertFields = h('span', { class: 'alert-fields' }, op, threshold, 'matching lines in', windowSel);
+    const syncAlert = () => { alertFields.classList.toggle('off', !alertOn.checked); };
+    alertOn.addEventListener('change', syncAlert);
+    syncAlert();
+    const name = h('input', { value: m?.name || defaultName(cur), 'aria-label': 'Name', maxlength: '100', style: 'flex:1; min-width:180px' });
+    const err = h('div', { class: 'search-error', role: 'alert', hidden: true });
+    const body = () => ({
+      ...cur, name: name.value.trim(),
+      alert: alertOn.checked ? { op: op.value, threshold: Number(threshold.value) || 0, window: windowSel.value } : null,
+    });
+    const send = async (method, path, okText) => {
+      err.hidden = true;
+      try {
+        const r = await api(path, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'DELETE' ? undefined : JSON.stringify(body()) });
+        if (r?.id) loadedSaved = r.id;
+        await loadSaved();
+        flash(okText);
+      } catch (e) {
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    };
+    const status = h('span', { class: 'muted save-status', role: 'status' });
+    const flash = (t) => { status.textContent = t; setTimeout(() => { status.textContent = ''; }, 2500); };
+    const buttons = m
+      ? [h('button', { class: 'btn primary', type: 'button', onclick: () => send('PUT', '/api/v1/searches/' + m.id, 'Saved') }, 'Save changes'),
+        h('button', { class: 'btn danger', type: 'button', onclick: (e) => confirmClick(e, () => send('DELETE', '/api/v1/searches/' + m.id, 'Deleted')) }, 'Delete')]
+      : [h('button', { class: 'btn primary', type: 'button', onclick: () => send('POST', '/api/v1/searches', 'Saved') }, 'Save'),
+        prev ? h('button', { class: 'btn', type: 'button', title: `Replace “${prev.name}” with this search`, onclick: () => { name.value = prev.name; send('PUT', '/api/v1/searches/' + prev.id, 'Updated'); } }, `Update “${prev.name}”`) : null];
+    fill(savePanel,
+      h('div', { class: 'save-title' }, m ? `Saved as “${m.name}”` : 'Save this search', h('span', { class: 'muted' }, ' · ' + savedSummary(cur))),
+      h('div', { class: 'save-row' }, h('label', { class: 'field' }, 'Name', name)),
+      h('div', { class: 'save-row' }, h('label', { class: 'check' }, alertOn, icon('bell'), 'Alert when there are'), alertFields),
+      h('p', { class: 'muted save-hint' }, slackOn
+        ? 'Alerts go to Slack and the Alerts page. The count is checked every few seconds.'
+        : 'Alerts show on the Alerts page. Set alerts.slack_webhook in the server config to get them in Slack too.'),
+      err,
+      h('div', { class: 'actions' }, buttons, h('button', {
+        class: 'btn', type: 'button', onclick: () => { savePanel.hidden = true; saveBtn.setAttribute('aria-expanded', 'false'); },
+      }, 'Close'), status));
+  }
+
+  function defaultName(cur) {
+    if (cur.q) return cur.q.length > 60 ? cur.q.slice(0, 60) + '…' : cur.q;
+    if (cur.host) return 'Logs from ' + cur.host;
+    return cur.level ? cur.level.replace(/,/g, ' and ') + ' lines' : 'All logs';
   }
 
   function setView(v, reload = true) {

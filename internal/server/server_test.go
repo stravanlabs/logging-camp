@@ -140,7 +140,7 @@ func TestAlerter(t *testing.T) {
 		HostDownAfter: 2 * time.Minute,
 		Rules:         []Rule{{Name: "High CPU", Metric: "cpu.usage_pct", Op: ">", Threshold: 90, For: time.Minute}},
 	}
-	a := NewAlerter(cfg, "https://underdog.example", st, quiet)
+	a := NewAlerter(cfg, "https://underdog.example", st, nil, quiet)
 	var sent []string
 	a.notify = func(text string) { sent = append(sent, text) }
 

@@ -43,6 +43,17 @@ CREATE TABLE IF NOT EXISTS points (
 	PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS points_ts ON points (ts);
+CREATE TABLE IF NOT EXISTS saved_searches (
+	id      INTEGER PRIMARY KEY,
+	name    TEXT NOT NULL UNIQUE,
+	query   TEXT NOT NULL DEFAULT '',
+	host    TEXT NOT NULL DEFAULT '',
+	source  TEXT NOT NULL DEFAULT '',
+	levels  TEXT NOT NULL DEFAULT '',
+	view    TEXT NOT NULL DEFAULT '',
+	alert   TEXT NOT NULL DEFAULT '', -- JSON SearchAlert, or empty
+	created INTEGER NOT NULL
+);
 `
 
 type Series struct {

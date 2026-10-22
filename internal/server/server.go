@@ -39,7 +39,7 @@ func New(cfg Config, st *store.Store, logs *logstore.Store, web fs.FS, version s
 		cfg:     cfg,
 		store:   st,
 		logs:    logs,
-		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, log),
+		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, logs, log),
 		log:     log,
 		web:     web,
 		version: version,
@@ -131,6 +131,10 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/logs/facets", s.handleLogFacets)
 	read.HandleFunc("GET /api/v1/logs/patterns", s.handleLogPatterns)
 	read.HandleFunc("GET /api/v1/logs/values", s.handleLogValues)
+	read.HandleFunc("GET /api/v1/searches", s.handleSearches)
+	read.HandleFunc("POST /api/v1/searches", s.handleSaveSearch)
+	read.HandleFunc("PUT /api/v1/searches/{id}", s.handleSaveSearch)
+	read.HandleFunc("DELETE /api/v1/searches/{id}", s.handleDeleteSearch)
 	read.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
 	})
@@ -410,9 +414,21 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 	if rules == nil {
 		rules = []Rule{}
 	}
+	searches, err := s.store.SavedSearches()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	alerting := []store.SavedSearch{}
+	for _, ss := range searches {
+		if ss.Alert != nil {
+			alerting = append(alerting, ss)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"active":          s.alerter.Active(),
 		"rules":           rules,
+		"searches":        alerting,
 		"host_down_after": s.cfg.Alerts.HostDownAfter.String(),
 		"slack":           s.cfg.Alerts.SlackWebhook != "",
 	})
