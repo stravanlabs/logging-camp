@@ -151,9 +151,10 @@ function icon(name) {
     star: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
     starred: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
     bell: '<path d="M4 6.8a4 4 0 0 1 8 0c0 2.9 1 4 1.6 4.6H2.4C3 10.8 4 9.7 4 6.8ZM6.4 13.4a1.7 1.7 0 0 0 3.2 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
+    pin: '<path d="M10 1.8 14.2 6l-2 .9-2.6 2.6-.5 3.1-6.7-6.7 3.1-.5L8.1 2.8ZM5.8 10.2l-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
     muted: '<path d="M4 6.8a4 4 0 0 1 8 0c0 2.9 1 4 1.6 4.6H2.4C3 10.8 4 9.7 4 6.8ZM6.4 13.4a1.7 1.7 0 0 0 3.2 0M2 2l12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
   };
-  const vb = ['sun', 'moon', 'star', 'starred', 'bell', 'muted'].includes(name) ? '0 0 16 16' : '0 0 12 12';
+  const vb = ['sun', 'moon', 'star', 'starred', 'bell', 'muted', 'pin'].includes(name) ? '0 0 16 16' : '0 0 12 12';
   const el = document.createElementNS(SVGNS, 'svg');
   el.setAttribute('viewBox', vb);
   el.setAttribute('aria-hidden', 'true');
@@ -694,8 +695,80 @@ function hostsView(main, toolbar) {
   toolbar.append(h('label', { class: 'field' }, search));
 
   const tiles = h('div', { class: 'tiles' });
+  const pinsEl = h('section', { class: 'pinned', hidden: true, 'aria-label': 'Pinned charts' });
+  const pinsHead = h('div', { class: 'pinned-head' }, h('h2', { class: 'section-title' }, 'Pinned'), rangePicker(() => refresh()));
+  const pinGrid = h('div', { class: 'panels' });
+  pinsEl.append(pinsHead, pinGrid);
   const body = h('div');
-  main.append(tiles, body);
+  main.append(tiles, pinsEl, body);
+  const pinned = new Map(); // pin id -> { pin, card, chart, sub }
+
+  function pinCard(pin) {
+    const p = pin.params;
+    const sub = h('div', { class: 'sub' });
+    const unpin = h('button', { class: 'btn', type: 'button', title: 'Take this chart off the Hosts page' }, 'Unpin');
+    const card = h('section', { class: 'card panel' },
+      h('div', { class: 'head' }, h('div', null, h('h3', null, h('a', { href: (pin.kind === 'metric' ? '#/explore?' : '#/logs?') + q(p) }, pin.title)), sub), unpin));
+    unpin.addEventListener('click', async () => {
+      unpin.disabled = true;
+      try { await api('/api/v1/pins/' + pin.id, { method: 'DELETE' }); } catch { unpin.disabled = false; }
+      refresh();
+    });
+    let chart;
+    if (pin.kind === 'logs') {
+      chart = new VolumeChart(card, (from, to) => { location.hash = '#/logs?' + q({ ...p, from, to }); });
+    } else {
+      const c = parseChart(p.chart);
+      const unit = pin.kind === 'metric' ? unitFor(p.metric || '') : c?.field && c.fn !== 'count' ? fieldUnit(c.field).unit : 'num';
+      chart = new LineChart(card, { unit, height: 180 });
+    }
+    return { pin, card, chart, sub };
+  }
+
+  // loadPin draws one pinned chart. A pin that fails says so on its card.
+  async function loadPin({ pin, chart, sub }, events) {
+    const p = pin.params;
+    const range = rangeSeconds() + 's';
+    const filters = { q: p.q, host: p.host, source: p.source, level: p.level, range };
+    try {
+      if (pin.kind === 'metric') {
+        const res = await api('/api/v1/query?' + q({ ...p, range }));
+        sub.textContent = `${p.agg || 'avg'} per ${fmtDuration(res.step)}`;
+        chart.setData(querySeries(res, p.metric), res);
+      } else if (pin.kind === 'logstat') {
+        const c = parseChart(p.chart) || { fn: 'count', field: '' };
+        const u = c.field && c.fn !== 'count' ? fieldUnit(c.field) : { unit: 'num', scale: 1 };
+        const res = await api('/api/v1/logs/stats?' + q({ ...filters, fn: c.fn, field: c.field || null, by: p.by }));
+        sub.textContent = `per ${fmtDuration(res.step)}`;
+        chart.setData(statSeries(res, c.fn, c.field, u), res);
+      } else {
+        const hist = await api('/api/v1/logs/histogram?' + q(filters));
+        chart.setData(hist);
+        sub.textContent = `${countFmt.format(chart.totals().reduce((a, b) => a + b, 0))} lines, counted per ${fmtDuration(hist.step)}`;
+      }
+      chart.setEvents(await events(p.host));
+    } catch (e) {
+      sub.textContent = 'Couldn’t load this chart: ' + e.message;
+    }
+  }
+
+  async function drawPins(pins) {
+    pinsEl.hidden = !pins.length;
+    for (const [id, x] of pinned) {
+      if (!pins.some((pin) => pin.id === id)) { x.chart.destroy(); pinned.delete(id); }
+    }
+    for (const pin of pins) if (!pinned.has(pin.id)) pinned.set(pin.id, pinCard(pin));
+    fill(pinGrid, pins.map((pin) => pinned.get(pin.id).card));
+    // Deploys and restarts, fetched once per host filter.
+    const to = Date.now() / 1000;
+    const byHost = new Map();
+    const events = (host) => {
+      const key = exactHost(host) || '';
+      if (!byHost.has(key)) byHost.set(key, loadEvents(to - rangeSeconds(), to, key || null));
+      return byHost.get(key);
+    };
+    await Promise.all(pins.map((pin) => loadPin(pinned.get(pin.id), events)));
+  }
 
   function tile(label, value, kind) {
     return h('div', { class: 'card tile' }, h('div', { class: 'label' }, label),
@@ -746,15 +819,18 @@ function hostsView(main, toolbar) {
 
   return {
     nav: 'hosts',
+    destroy() { pinned.forEach((x) => x.chart.destroy()); },
     async refresh() {
-      const [hosts, cpu] = await Promise.all([
+      const [hosts, cpu, pins] = await Promise.all([
         api('/api/v1/hosts'),
         api('/api/v1/query?' + q({ metric: 'cpu.usage_pct', range: '1h', step: 60 })),
+        api('/api/v1/pins'),
       ]);
       const spark = new Map(cpu.series.map((x) => [x.group.host, x.points]));
       const firing = hosts.reduce((n, x) => n + x.alerts, 0);
       last = [hosts, spark, firing];
       draw(...last);
+      await drawPins(pins.pins);
     },
   };
 }
@@ -927,6 +1003,43 @@ function hostView(name, params, main, toolbar) {
   };
 }
 
+// querySeries turns a /query response into chart series, one per group.
+function querySeries(res, metric) {
+  return res.series.map((sr) => {
+    const label = Object.entries(sr.group).map(([k, v]) => (k === 'host' ? v : `${k}:${v}`)).join(' · ') || metric;
+    return { key: JSON.stringify(sr.group), label, points: sr.points };
+  });
+}
+
+// statSeries turns a /logs/stats response into chart series, scaled to the
+// field's unit.
+function statSeries(res, fn, field, u) {
+  return res.series.map((sr) => ({
+    key: sr.group, label: sr.group || chartLabel(fn, field, ''),
+    points: sr.points.flatMap((v, i) => (v == null ? [] : [[res.from + i * res.step, v * u.scale]])),
+  }));
+}
+
+// pinButton pins the chart get() describes to the Hosts page.
+function pinButton(get) {
+  const label = (text) => fill(btn, icon('pin'), text);
+  const btn = h('button', { class: 'btn pin-btn', type: 'button', title: 'Pin this chart to the Hosts page' });
+  label('Pin');
+  btn.addEventListener('click', async () => {
+    const pin = get();
+    if (!pin) return;
+    btn.disabled = true;
+    try {
+      await api('/api/v1/pins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pin) });
+      label('Pinned to Hosts');
+    } catch (e) {
+      label('Can’t pin: ' + e.message);
+    }
+    setTimeout(() => { label('Pin'); btn.disabled = false; }, 2500);
+  });
+  return btn;
+}
+
 function exploreView(params, main, toolbar) {
   document.title = 'Explore · underdog';
   const state = {
@@ -968,7 +1081,12 @@ function exploreView(params, main, toolbar) {
 
   const title = h('h3');
   const sub = h('div', { class: 'sub' });
-  const card = h('section', { class: 'card panel wide' }, h('div', { class: 'head' }, h('div', null, title, sub)));
+  const pin = pinButton(() => state.metric && {
+    kind: 'metric',
+    title: [state.agg, state.metric, state.host && 'on ' + state.host, state.tag, state.by && state.by !== 'all' && 'by ' + state.by].filter(Boolean).join(' '),
+    params: { metric: state.metric, host: state.host, tag: state.tag, agg: state.agg, by: state.by },
+  });
+  const card = h('section', { class: 'card panel wide' }, h('div', { class: 'head' }, h('div', null, title, sub), pin));
   main.append(card);
   let chart = null;
   let metrics = [];
@@ -996,10 +1114,7 @@ function exploreView(params, main, toolbar) {
         by: state.by === '' ? null : state.by,
       }));
       sub.textContent = `${state.agg} per ${fmtDuration(res.step)}` + (info ? ` · ${info.series} series reporting` : ' · no series with this name yet');
-      chart.setData(res.series.map((sr) => {
-        const label = Object.entries(sr.group).map(([k, v]) => (k === 'host' ? v : `${k}:${v}`)).join(' · ') || state.metric;
-        return { key: JSON.stringify(sr.group), label, points: sr.points };
-      }), res);
+      chart.setData(querySeries(res, state.metric), res);
       chart.setEvents(await loadEvents(res.from, res.to, exactHost(state.host)));
     },
   };
@@ -1812,8 +1927,16 @@ function logsView(params, main, toolbar) {
 
   const volSub = h('div', { class: 'sub' });
   const volLegend = h('div', { class: 'vol-legend' });
+  // Pins keep the search and filters, but not a zoomed-in time.
+  const pinWhere = () => (state.q ? ' · ' + state.q : '') + (state.host ? ' on ' + state.host : '');
+  const pinFilters = () => ({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(',') });
+  const volPin = pinButton(() => ({ kind: 'logs', title: 'Log volume' + pinWhere(), params: pinFilters() }));
+  const statPin = pinButton(() => state.chart && {
+    kind: 'logstat', title: chartLabel(state.chart.fn, state.chart.field, state.by) + pinWhere(),
+    params: { ...pinFilters(), chart: state.chart.field ? `${state.chart.fn}:${state.chart.field}` : state.chart.fn, by: state.by },
+  });
   const volCard = h('section', { class: 'card panel wide' },
-    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Log volume'), volSub), volLegend));
+    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Log volume'), volSub), h('div', { class: 'head-actions' }, volLegend, volPin)));
   const chart = new VolumeChart(volCard, (from, to) => { state.from = from; state.to = to; apply(); });
 
   // A chart of a field, such as p95 of duration_ms by route, once one is
@@ -1825,7 +1948,7 @@ function logsView(params, main, toolbar) {
   const byList = h('datalist', { id: 'by-fields' });
   const statCard = h('section', { class: 'card panel wide statcard', hidden: true },
     h('div', { class: 'head' }, h('div', null, statTitle, statSub),
-      h('div', { class: 'stat-controls field' }, fnSel, byIn, byList,
+      h('div', { class: 'stat-controls field' }, fnSel, byIn, byList, statPin,
         h('button', { class: 'btn', type: 'button', title: 'Remove this chart', onclick: () => setChart(null) }, 'Remove'))));
   let statChart = null;
   let events = []; // markers for the charts
@@ -2427,10 +2550,7 @@ function logsView(params, main, toolbar) {
     const shown = res.series.length;
     statSub.textContent = !shown ? `No lines have a number in ${field || 'this field'} in this time range.`
       : `per ${fmtDuration(res.step)}` + (res.groups > shown ? ` · busiest ${shown} of ${countFmt.format(res.groups)} values` : '');
-    statChart.setData(res.series.map((sr) => ({
-      key: sr.group, label: sr.group || chartLabel(fn, field, ''),
-      points: sr.points.flatMap((v, i) => (v == null ? [] : [[res.from + i * res.step, v * u.scale]])),
-    })), res);
+    statChart.setData(statSeries(res, fn, field, u), res);
   }
 
   function emptyState() {

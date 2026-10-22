@@ -343,6 +343,14 @@ table.rules { width: 100%; border-collapse: collapse; }
 /* Uptime */
 .toolbar .grow { flex: 1; }
 .uptime-chart { margin-top: 16px; }
+
+/* Pins */
+.pin-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.pin-btn svg { width: 14px; height: 14px; flex: none; }
+.head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.pinned { margin-bottom: 16px; }
+.pinned-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 8px; }
+.pinned-head .section-title { margin: 0; }
 .list li.check {
   display: grid; gap: 8px 20px; align-items: center;
   grid-template-columns: 84px minmax(160px, 1fr) minmax(160px, 300px) 64px 72px auto;

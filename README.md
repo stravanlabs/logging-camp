@@ -5,6 +5,7 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 - **Agent.** Reads CPU, memory, swap, load, disk space, disk I/O and network from `/proc` every 10 seconds. It buffers points while the server is unreachable. It also ships log files, the systemd journal and Kubernetes pod logs.
 - **Server.** Stores points in one SQLite file, and logs and traces in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
 - **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, an Uptime page, and an alerts page. Light and dark themes are included.
+- **Pinned charts.** Any chart in Explore or Logs can be pinned to the Hosts page with one click, so the charts you check every day are on the first page you see. There is no dashboard editor to learn.
 - **Structured logs.** JSON, logfmt, Laravel and access-log lines are split into fields you can search, such as `status:>=500` or `path:/api/*`. No parsing rules to write.
 - **Charts from logs.** Any number in your logs can be charted, such as p95 of `duration_ms` split by route, so apps get latency charts without adding metrics.
 - **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
@@ -334,6 +335,9 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/checks` | Uptime checks with their newest run, uptime, average response time and 60 bars of history. Takes `range` (default `24h`). |
 | `POST /api/v1/checks`, `PUT /api/v1/checks/{id}` | Saves a check: `name`, `url`, `every` in seconds (default 60), and optional `expect` (an HTTP status) and `contains`. Needs `Content-Type: application/json`. |
 | `DELETE /api/v1/checks/{id}` | Deletes a check and its results. |
+| `GET /api/v1/pins` | Charts pinned to the Hosts page. |
+| `POST /api/v1/pins` | Pins a chart: `title`, `kind` (`metric`, `logstat` or `logs`) and `params`, the URL parameters of the Explore or Logs page it came from. Pinning the same chart twice returns the first pin. At most 24. Needs `Content-Type: application/json`. |
+| `DELETE /api/v1/pins/{id}` | Unpins a chart. |
 | `GET /api/v1/services` | Each service's requests, errors, percentiles and trend. Takes `q` (trace search), `range` or `from`/`to`, and `buckets`. |
 | `GET /api/v1/traces` | Matching requests. Takes `q`, `range` or `from`/`to`, `sort=slowest` and `limit` (at most 500). |
 | `GET /api/v1/traces/{id}` | Every span in one trace. |

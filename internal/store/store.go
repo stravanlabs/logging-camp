@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS check_results (
 	cert_expires INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS check_results_ts ON check_results (check_id, ts);
+CREATE TABLE IF NOT EXISTS pins (
+	id      INTEGER PRIMARY KEY,
+	title   TEXT NOT NULL,
+	kind    TEXT NOT NULL,
+	params  TEXT NOT NULL, -- JSON: the source page's URL parameters
+	created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS versions (
 	service TEXT NOT NULL,
 	env     TEXT NOT NULL,
