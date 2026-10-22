@@ -218,10 +218,13 @@ const SLOTS = 8;
 // follow the series key, so a series keeps its color across refreshes and
 // when others are toggled off.
 class LineChart {
-  constructor(parent, { unit = 'num', height = 180, legend = true } = {}) {
+  constructor(parent, { unit = 'num', height = 180, legend = true, onPick = null } = {}) {
     this.unit = unit;
     this.height = height;
     this.showLegend = legend;
+    this.onPick = onPick; // called with a time when the chart is clicked
+    this.marks = null;    // { step, buckets: [[ts, n]] }: error lines along the bottom
+    this.marker = null;   // a time to draw a line at
     this.series = [];
     this.hidden = new Set();
     this.slots = new Map();
@@ -245,9 +248,26 @@ class LineChart {
     this.el.addEventListener('pointerleave', () => this.unhover());
     this.el.addEventListener('blur', () => this.unhover());
     this.el.addEventListener('keydown', (e) => this.key(e));
+    if (onPick) {
+      this.el.classList.add('pickable');
+      this.el.addEventListener('click', () => { if (this.hoverIdx != null) this.onPick(this.times[this.hoverIdx]); });
+    }
   }
 
   destroy() { this.ro.disconnect(); }
+
+  // setMarks shows error log lines as a strip along the bottom of the plot,
+  // so a spike in a metric can be read against errors at the same time.
+  setMarks(marks) {
+    this.marks = marks;
+    this.render();
+  }
+
+  markAt(t) {
+    if (!this.marks) return 0;
+    const b = this.marks.buckets.find(([ts]) => t >= ts && t < ts + this.marks.step);
+    return b ? b[1] : 0;
+  }
 
   // series: [{ key, label, points: [[ts, value], ...] }]
   setData(series, range) {
@@ -364,6 +384,21 @@ class LineChart {
       svg.append(s('path', { class: 'line', d, stroke: sr.color }));
     }
 
+    if (this.marks) {
+      const peakN = Math.max(1, ...this.marks.buckets.map((b) => b[1]));
+      const rug = s('g', { class: 'rug' });
+      for (const [ts, n] of this.marks.buckets) {
+        if (!n || ts + this.marks.step < from || ts > to) continue;
+        const x0 = Math.max(left, x(ts)), x1 = Math.min(left + pw, x(ts + this.marks.step));
+        rug.append(s('rect', { x: x0, y: top + ph + 2, width: Math.max(1.5, x1 - x0 - 0.5), height: 4, rx: 1, opacity: (0.35 + 0.65 * n / peakN).toFixed(2) }));
+      }
+      svg.append(rug);
+    }
+    if (this.marker != null && this.marker >= from && this.marker <= to) {
+      const mx = Math.round(x(this.marker)) + 0.5;
+      svg.append(s('line', { class: 'marker', x1: mx, x2: mx, y1: top, y2: top + ph }));
+    }
+
     this.cross = s('line', { class: 'cross', y1: top, y2: top + ph, visibility: 'hidden' });
     this.dots = s('g');
     svg.append(this.cross, this.dots);
@@ -394,7 +429,8 @@ class LineChart {
       e.preventDefault();
       const i = this.hoverIdx ?? this.times.length - 1;
       this.showIdx(Math.max(0, Math.min(this.times.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1))));
-    } else if (e.key === 'Escape') this.unhover();
+    } else if (e.key === 'Enter' && this.onPick && this.hoverIdx != null) this.onPick(this.times[this.hoverIdx]);
+    else if (e.key === 'Escape') this.unhover();
   }
 
   showIdx(i) {
@@ -423,6 +459,9 @@ class LineChart {
         h('span', null, sr.label))),
     );
     if (!rows.length) this.tip.append(h('div', { class: 'row' }, h('span', null, 'No value')));
+    const errs = this.markAt(t);
+    if (errs) this.tip.append(h('div', { class: 'row' }, h('i', { class: 'key', style: 'background:var(--critical)' }), h('b', null, countFmt.format(errs)), h('span', null, `error log line${errs === 1 ? '' : 's'}`)));
+    if (this.onPick) this.tip.append(h('div', { class: 'row hint' }, h('span', null, 'Click for logs from this time')));
     this.tip.style.display = 'block';
     const tw = this.tip.offsetWidth;
     const W = this.el.clientWidth;
@@ -556,7 +595,7 @@ async function route() {
   const [path, query] = hash.split('?');
   const params = new URLSearchParams(query || '');
   let view;
-  if (path.startsWith('/host/')) view = hostView(decodeURIComponent(path.slice(6)), main, toolbar);
+  if (path.startsWith('/host/')) view = hostView(decodeURIComponent(path.slice(6)), params, main, toolbar);
   else if (path === '/explore') view = exploreView(params, main, toolbar);
   else if (path === '/alerts') view = alertsView(main, toolbar);
   else if (path === '/logs') view = logsView(params, main, toolbar);
@@ -675,20 +714,79 @@ const HOST_PANELS = [
     ['net.rx_bytes_per_s', (g) => g.iface + ' in'], ['net.tx_bytes_per_s', (g) => g.iface + ' out']] },
 ];
 
-function hostView(name, main, toolbar) {
+function hostView(name, params, main, toolbar) {
   document.title = name + ' · underdog';
-  toolbar.append(rangePicker(() => refresh()));
+  // A fixed window, from a log line ("at") or a zoomed log search.
+  const at = Number(params.get('at')) || null;
+  let fixed = at ? { from: at - 1800, to: at + 1800 } : null;
+  if (Number(params.get('from')) && Number(params.get('to'))) fixed = { from: Number(params.get('from')), to: Number(params.get('to')) };
+  const goLive = () => { fixed = null; history.replaceState(null, '', '#/host/' + encodeURIComponent(name)); drawZoom(); refresh(); };
+  toolbar.append(rangePicker(goLive));
   const head = h('div', { class: 'card host-head' });
+  const zoomBar = h('div', { class: 'zoom', hidden: true });
   const grid = h('div', { class: 'panels' });
-  main.append(h('a', { class: 'crumb', href: '#/' }, '← All hosts'), h('div', { style: 'height:8px' }), head, grid);
+  main.append(h('a', { class: 'crumb', href: '#/' }, '← All hosts'), h('div', { style: 'height:8px' }), head, zoomBar, grid);
+  const span = () => fixed ? { from: fixed.from, to: fixed.to } : { range: rangeSeconds() + 's' };
 
+  // Clicking a chart opens this host's logs around that moment.
+  const logsAt = (t, half = 150) => {
+    location.hash = '#/logs?' + q({ host: name, from: Math.floor(t - half), to: Math.ceil(t + half) });
+  };
   const panels = HOST_PANELS.map((p) => {
     const nowEl = h('div', { class: 'now' });
     const card = h('section', { class: 'card panel' },
       h('div', { class: 'head' }, h('div', null, h('h3', null, p.title)), nowEl));
     grid.append(card);
-    return { ...p, card, nowEl, chart: new LineChart(card, { unit: p.unit }) };
+    const chart = new LineChart(card, { unit: p.unit, onPick: (t) => logsAt(t, Math.max(chart.range?.step || 0, 300) / 2) });
+    chart.marker = at;
+    return { ...p, card, nowEl, chart };
   });
+
+  // The host's logs: volume by level, and the most common problems.
+  const logSub = h('div', { class: 'sub' });
+  const logLegend = h('div', { class: 'vol-legend' });
+  const problems = h('div', { class: 'problems' });
+  const logCard = h('section', { class: 'card panel wide host-logs' },
+    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Logs'), logSub), logLegend));
+  const volume = new VolumeChart(logCard, (from, to) => { location.hash = '#/logs?' + q({ host: name, from, to }); });
+  logCard.append(problems);
+  grid.prepend(logCard);
+
+  function drawZoom() {
+    zoomBar.hidden = !fixed;
+    if (!fixed) return;
+    const f = new Date(fixed.from * 1000), t = new Date(fixed.to * 1000);
+    fill(zoomBar,
+      h('span', null, `Showing ${dayFmt.format(f)} ${minuteFmt.format(f)} – ${minuteFmt.format(t)}`, at ? ` around a log line at ${clockFmt.format(new Date(at * 1000))}` : ''),
+      h('button', { class: 'btn', type: 'button', onclick: goLive }, `Back to the last ${app.range}`));
+  }
+  drawZoom();
+
+  async function drawLogs() {
+    const f = { host: name, ...span() };
+    const [hist, pats] = await Promise.all([
+      api('/api/v1/logs/histogram?' + q(f)),
+      api('/api/v1/logs/patterns?' + q({ ...f, level: 'error,warn', limit: 4 })),
+    ]);
+    volume.setData(hist);
+    const [errs, warns, rest] = volume.totals();
+    const all = errs + warns + rest;
+    logCard.hidden = all === 0 && !logCard.dataset.seen;
+    if (all) logCard.dataset.seen = '1';
+    logSub.textContent = `${countFmt.format(all)} lines, counted per ${fmtDuration(hist.step)}`;
+    fill(logLegend, VOLUME.map((g, i) => h('span', null, h('i', { class: 'key sq', style: `background:${g.color}` }), `${g.label} ${countFmt.format([errs, warns, rest][i])}`)),
+      h('a', { href: '#/logs?' + q({ host: name, ...(fixed || {}) }) }, 'Open in Logs →'));
+    const fromTo = fixed || {};
+    fill(problems, pats.patterns.length
+      ? [h('div', { class: 'problems-title' }, 'Most common errors and warnings'),
+        ...pats.patterns.map((p) => h('a', { class: 'problem lv-' + (p.level || 'other'), href: '#/logs?' + q({ host: name, q: 'pattern:' + p.id, ...fromTo }) },
+          h('b', null, countFmt.format(p.count)), p.new ? h('span', { class: 'badge-new' }, 'New') : null, templateEl(p.template)))]
+      : all ? h('p', { class: 'muted' }, 'No errors or warnings in this time range.') : null);
+    // Errors along the bottom of every metric chart.
+    const col = hist.levels.indexOf('error') + 1;
+    const marks = { step: hist.step, buckets: hist.buckets.map((b) => [b[0], b[col]]) };
+    panels.forEach((p) => p.chart.setMarks(marks));
+  }
 
   let armed = null;
   const remove = h('button', {
@@ -728,12 +826,12 @@ function hostView(name, main, toolbar) {
 
   return {
     nav: 'hosts',
-    destroy() { panels.forEach((p) => p.chart.destroy()); clearTimeout(armed); },
+    destroy() { panels.forEach((p) => p.chart.destroy()); volume.destroy(); clearTimeout(armed); },
     async refresh() {
-      const secs = rangeSeconds();
       const hostP = api('/api/v1/hosts/' + encodeURIComponent(name));
+      const logsP = drawLogs().catch(() => {}); // logs are a bonus here
       const results = await Promise.all(panels.map((p) => Promise.all(p.lines.map(([metric]) =>
-        api('/api/v1/query?' + q({ metric, host: name, range: secs + 's' }))))));
+        api('/api/v1/query?' + q({ metric, host: name, ...span() }))))));
       let x;
       try { x = await hostP; } catch (err) {
         if (err instanceof HTTPError) {
@@ -759,6 +857,7 @@ function hostView(name, main, toolbar) {
         p.nowEl.textContent = first && first.last != null ? fmt(first.last, p.unit) : '';
         p.nowEl.title = first ? first.label + ', latest' : '';
       });
+      await logsP;
     },
   };
 }
@@ -1238,6 +1337,8 @@ function logsView(params, main, toolbar) {
   const open = new Set(); // expanded line ids
   let held = [];       // new lines waiting while someone reads the list, newest first
   let pointerIn = false;
+  let metricHosts = new Set(); // hosts with metrics, to link to
+  api('/api/v1/hosts').then((r) => { metricHosts = new Set(r.map((x) => x.name)); drawZoom(); }).catch(() => {});
   let saved = [];      // saved searches, shared by everyone
   let slackOn = false;
   let loadedSaved = null; // the saved search last opened, to offer updating it
@@ -1868,6 +1969,7 @@ function logsView(params, main, toolbar) {
       attrs.length ? h('div', { class: 'fields-title' }, 'Fields') : null,
       attrs.length ? h('dl', { class: 'meta fields' }, attrs.map(([k, v]) => fieldRow(k, v, h('span', { class: 'fv' }, marked(v, re))))) : null,
       h('div', { class: 'actions' }, ctxBtn,
+        metricHosts.has(l.host) ? h('a', { class: 'btn', href: `#/host/${encodeURIComponent(l.host)}?at=${Math.floor(l.ts / 1000)}` }, 'Host metrics at this time') : null,
         h('button', { class: 'btn', type: 'button', onclick: narrow(hostIn, l.host) }, 'Only this host'),
         h('button', { class: 'btn', type: 'button', onclick: narrow(sourceIn, l.source) }, 'Only this source'),
         copyBtn, jsonBtn),
@@ -1975,6 +2077,7 @@ function logsView(params, main, toolbar) {
     if (!state.from) return;
     fill(zoomBar,
       h('span', null, `Zoomed in to ${dayFmt.format(new Date(state.from * 1000))} ${clockFmt.format(new Date(state.from * 1000))} – ${clockFmt.format(new Date(state.to * 1000))}`),
+      metricHosts.has(state.host) ? h('a', { class: 'btn', href: `#/host/${encodeURIComponent(state.host)}?` + q({ from: state.from - 900, to: state.to + 900 }) }, `${state.host} metrics at this time`) : null,
       h('button', { class: 'btn', type: 'button', onclick: () => { state.from = state.to = null; apply(); } }, `Back to the last ${app.range}`));
   }
 
