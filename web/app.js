@@ -918,7 +918,7 @@ function searchTerms(text) {
     const t = m[2] ?? m[4] ?? '';
     const f = !m[2] && t.match(/^([A-Za-z_@][\w.@/-]*):(.+)$/);
     if (f) {
-      if (['host', 'source', 'level'].includes(f[1]) || /^[<>]|\.\./.test(f[2])) continue;
+      if (['host', 'source', 'level', 'pattern'].includes(f[1]) || /^[<>]|\.\./.test(f[2])) continue;
       out.push(t.replace(/"/g, ''));
       for (const v of f[2].startsWith('"') ? [f[2]] : f[2].split(',')) {
         const plain = v.replace(/["*]/g, '');
@@ -1147,6 +1147,30 @@ class VolumeChart {
 
 const MAX_SHOWN = 1000;
 
+// A pattern's placeholders, as logparse.Pattern writes them, and how they
+// read on screen.
+const PLACEHOLDERS = { '<num>': '#', '<id>': 'id', '<ip>': 'ip', '<time>': 'time', '<email>': 'email', '<*>': '…' };
+function templateEl(t) {
+  if (!t) return h('span', { class: 'tpl muted' }, '(no message)');
+  return h('span', { class: 'tpl' }, t.split(/(<(?:num|id|ip|time|email|\*)>)/).map((part) =>
+    PLACEHOLDERS[part] ? h('span', { class: 'ph', title: 'varies' }, PLACEHOLDERS[part]) : part));
+}
+
+// trendBars draws a pattern's counts across the time range as small bars.
+function trendBars(counts, level) {
+  const width = 90, height = 20, n = counts.length;
+  const svg = s('svg', { class: 'trend lv-' + (level || 'other'), width, height, viewBox: `0 0 ${width} ${height}`, 'aria-hidden': 'true' });
+  const hi = Math.max(1, ...counts);
+  const bw = width / n;
+  counts.forEach((c, i) => {
+    if (!c) return;
+    const hgt = Math.max(1.5, (c / hi) * (height - 2));
+    svg.append(s('rect', { x: (i * bw + 0.5).toFixed(1), y: (height - hgt).toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: hgt.toFixed(1), rx: 1 }));
+  });
+  svg.append(s('line', { x1: 0, x2: width, y1: height - 0.5, y2: height - 0.5 }));
+  return svg;
+}
+
 function logsView(params, main, toolbar) {
   document.title = 'Logs · underdog';
   const state = {
@@ -1156,6 +1180,7 @@ function logsView(params, main, toolbar) {
     levels: new Set((params.get('level') || '').split(',').filter((l) => LEVELS.some((x) => x.key === l))),
     from: Number(params.get('from')) || null,
     to: Number(params.get('to')) || null,
+    view: params.get('view') === 'patterns' ? 'patterns' : 'lines',
   };
   let lines = [];      // shown, newest first
   let next = null;     // cursor for older lines
@@ -1167,6 +1192,9 @@ function logsView(params, main, toolbar) {
   const open = new Set(); // expanded line ids
   let held = [];       // new lines waiting while someone reads the list, newest first
   let pointerIn = false;
+  let patterns = null; // the last patterns response
+  let newOnly = false; // show only patterns that are new in this range
+  const templates = new Map(); // pattern id -> template, for the search note
 
   const searchIn = h('input', {
     class: 'search', type: 'search', value: state.q, spellcheck: 'false', 'aria-label': 'Search logs',
@@ -1197,6 +1225,7 @@ function logsView(params, main, toolbar) {
   // and levels fold behind a Filters button so the pinned bar stays small.
   const help = h('div', { class: 'search-help', hidden: true });
   const searchErr = h('div', { class: 'search-error', role: 'alert', hidden: true });
+  const patNote = h('div', { class: 'pattern-note', hidden: true });
   const helpBtn = h('button', {
     class: 'btn help-toggle', type: 'button', 'aria-expanded': 'false', 'aria-label': 'Search help', title: 'Search help',
     onclick: () => { help.hidden = !help.hidden; helpBtn.setAttribute('aria-expanded', String(!help.hidden)); drawHelp(); },
@@ -1214,7 +1243,7 @@ function logsView(params, main, toolbar) {
       h('label', { class: 'field' }, 'Host', hostIn, hostList),
       h('label', { class: 'field' }, 'Source', sourceIn, sourceList),
       levelGroup),
-    searchErr, help);
+    searchErr, patNote, help);
   drawFiltersBtn();
 
   // Remember how tall the pinned bars are, so the new-lines button can sit
@@ -1238,11 +1267,21 @@ function logsView(params, main, toolbar) {
   const listHead = h('div', { class: 'loghead' });
   const list = h('div', { class: 'loglist', role: 'list' });
   const more = h('div', { class: 'logmore' });
+  const patBox = h('div', { class: 'patlist', role: 'list' });
+  const viewToggle = h('div', { class: 'segmented view-toggle', role: 'group', 'aria-label': 'Show' },
+    [['lines', 'Lines'], ['patterns', 'Patterns']].map(([v, label]) => h('button', {
+      type: 'button', 'aria-pressed': String(state.view === v), 'data-view': v,
+      title: v === 'patterns' ? 'Group similar lines together' : 'Every line, newest first',
+      onclick: () => setView(v),
+    }, label)));
   const newBtn = h('button', {
     class: 'newlines', type: 'button', hidden: true,
     onclick: () => { flushHeld(); window.scrollTo({ top: 0 }); },
   });
-  main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more));
+  main.append(volCard, zoomBar, h('section', { class: 'card logs' }, listHead, h('div', { class: 'newlines-wrap' }, newBtn), list, more, patBox));
+  patBox.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
+  patBox.addEventListener('pointerleave', () => { pointerIn = false; });
+  showView();
   // A mouse over the list means someone is reading it. Touch doesn't
   // count; scrolling down does (see reading).
   list.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') pointerIn = true; });
@@ -1251,12 +1290,49 @@ function logsView(params, main, toolbar) {
   function apply() {
     Object.assign(state, { q: searchIn.value.trim(), host: hostIn.value.trim(), source: sourceIn.value.trim() });
     drawFiltersBtn();
-    const qs = q({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to });
+    const qs = q({ q: state.q, host: state.host, source: state.source, level: [...state.levels].join(','), from: state.from, to: state.to, view: state.view === 'patterns' ? 'patterns' : null });
     history.replaceState(null, '', '#/logs' + (qs ? '?' + qs : ''));
+    drawPatternNote();
     stale = true;
     refresh();
   }
 
+  function setView(v, reload = true) {
+    state.view = v;
+    viewToggle.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === v)));
+    showView();
+    if (reload) apply();
+  }
+
+  function showView() {
+    const pats = state.view === 'patterns';
+    list.hidden = more.hidden = pats;
+    patBox.hidden = !pats;
+    if (pats) newBtn.hidden = true;
+  }
+
+  // drawPatternNote spells out pattern: terms in the search, which are
+  // otherwise just IDs, with a button to drop each.
+  async function drawPatternNote() {
+    const terms = state.q.split(/\s+/).map((t) => t.match(/^(-?)pattern:([0-9a-f]{8})$/)).filter(Boolean);
+    patNote.hidden = !terms.length;
+    if (!terms.length) return;
+    const missing = terms.map((m) => m[2]).filter((id) => !templates.has(id));
+    if (missing.length) {
+      try {
+        const r = await api('/api/v1/logs/patterns?' + q({ q: 'pattern:' + missing.join(','), range: '168h', limit: missing.length }));
+        for (const p of r.patterns) templates.set(p.id, p.template);
+      } catch { /* the note just shows the ID */ }
+      missing.forEach((id) => { if (!templates.has(id)) templates.set(id, null); });
+    }
+    fill(patNote, terms.map((m) => h('span', { class: 'chip pattern-chip' },
+      h('span', { class: 'muted' }, m[1] ? 'Hiding lines like ' : 'Only lines like '),
+      templates.get(m[2]) != null ? templateEl(templates.get(m[2])) : h('span', { class: 'tpl' }, m[2]),
+      h('button', {
+        class: 'x', type: 'button', 'aria-label': 'Remove this filter', title: 'Remove',
+        onclick: () => { searchIn.value = searchIn.value.split(/\s+/).filter((t) => t !== m[0]).join(' '); apply(); },
+      }, '×'))));
+  }
   function clearAll() {
     searchIn.value = hostIn.value = sourceIn.value = '';
     state.levels.clear();
@@ -1433,6 +1509,10 @@ function logsView(params, main, toolbar) {
         kv('Host', h('a', { href: '#/host/' + encodeURIComponent(l.host) }, l.host)),
         kv('Source', l.source),
         kv('Level', l.level || 'None detected'),
+        l.pattern ? kv('Similar lines', h('span', { class: 'chips' },
+          h('button', { class: 'mini', type: 'button', title: 'Only lines with the same shape as this one', onclick: () => addTerm('pattern:' + l.pattern) }, 'Only these'),
+          h('button', { class: 'mini', type: 'button', title: 'Leave out lines with the same shape as this one', onclick: () => addTerm('-pattern:' + l.pattern) }, 'Hide these'),
+          h('button', { class: 'mini', type: 'button', title: 'Group the search results by shape', onclick: () => setView('patterns') }, 'See all patterns'))) : null,
         tags.length ? kv('Tags', h('span', { class: 'chips' }, tags.map(([k, v]) => h('button', {
           class: 'chip', type: 'button', title: `Only lines tagged ${k}:${v}`, onclick: () => addTerm(fieldTerm(k, v)),
         }, `${k}:${v}`)))) : null),
@@ -1464,10 +1544,57 @@ function logsView(params, main, toolbar) {
 
   function drawHead() {
     const live = !state.from && !app.paused;
+    const order = state.view === 'patterns' ? 'most common first' : 'newest first';
+    let count = null;
+    if (state.view === 'patterns' && patterns) {
+      const fresh = patterns.patterns.filter((p) => p.new).length;
+      count = h('span', { class: 'muted pat-count' },
+        `${countFmt.format(patterns.groups)} pattern${patterns.groups === 1 ? '' : 's'} in ${countFmt.format(patterns.lines)} lines`,
+        patterns.groups > patterns.patterns.length ? `, top ${patterns.patterns.length} shown` : '',
+        fresh ? h('button', {
+          class: 'mini new-toggle', type: 'button', 'aria-pressed': String(newOnly),
+          title: 'Patterns that first appeared in this time range',
+          onclick: () => { newOnly = !newOnly; drawPatterns(); drawHead(); },
+        }, newOnly ? `Showing ${fresh} new · show all` : `${fresh} new`) : null);
+    } else if (state.view === 'lines' && total != null) {
+      count = h('span', { class: 'muted' }, `Showing ${countFmt.format(lines.length)} of ${countFmt.format(Math.max(total, lines.length))} lines`);
+    }
     fill(listHead,
-      h('span', { class: 'livetag' + (live ? ' on' : '') }, h('span', { class: 'pulse', 'aria-hidden': 'true' }),
-        live ? 'Live, newest first' : state.from ? 'Fixed time range, newest first' : 'Paused, newest first'),
-      total == null ? null : h('span', { class: 'muted' }, `Showing ${countFmt.format(lines.length)} of ${countFmt.format(Math.max(total, lines.length))} lines`));
+      h('span', { class: 'head-left' }, viewToggle,
+        h('span', { class: 'livetag' + (live ? ' on' : '') }, h('span', { class: 'pulse', 'aria-hidden': 'true' }),
+          (live ? 'Live, ' : state.from ? 'Fixed time range, ' : 'Paused, ') + order)),
+      count);
+  }
+
+  function drawPatterns() {
+    if (!patterns) return;
+    for (const p of patterns.patterns) templates.set(p.id, p.template);
+    if (!patterns.patterns.length) { patBox.replaceChildren(emptyState()); return; }
+    const shown = patterns.patterns.filter((p) => !newOnly || p.new);
+    const top = Math.max(1, ...shown.map((p) => p.count));
+    patBox.replaceChildren(...shown.map((p) => {
+      const only = () => { setView('lines', false); addTerm('pattern:' + p.id); };
+      const share = p.count / Math.max(1, patterns.lines);
+      return h('div', { class: 'patrow lv-' + (p.level || 'other'), role: 'listitem' },
+        h('div', {
+          class: 'patline', role: 'button', tabindex: '0', title: 'Show these lines',
+          onclick: (e) => { if (!e.target.closest('button') && !String(getSelection())) only(); },
+          onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); only(); } },
+        },
+          h('span', { class: 'pc' }, h('b', null, countFmt.format(p.count)),
+            h('span', { class: 'share', title: 'Share of matching lines' }, share >= 0.001 ? (share * 100).toFixed(share >= 0.1 ? 0 : 1) + '%' : '<0.1%'),
+            h('span', { class: 'bar' }, h('i', { style: `width:${Math.max(2, (p.count / top) * 100).toFixed(1)}%` }))),
+          h('span', { class: 'pt' },
+            h('span', { class: 'ptop' }, p.new ? h('span', { class: 'badge-new', title: `First seen ${logTime(p.first_seen)}` }, 'New') : null,
+              p.level ? h('span', { class: 'll' }, p.level.toUpperCase()) : null,
+              p.level !== 'error' && p.errors ? h('span', { class: 'perr' }, `${countFmt.format(p.errors)} error${p.errors === 1 ? '' : 's'}`) : null,
+              templateEl(p.template)),
+            // A pattern with nothing that varies is its own example.
+            /<(num|id|ip|time|email|\*)>/.test(p.template) ? h('span', { class: 'psample', title: p.sample }, p.sample) : null),
+          h('span', { class: 'ptrend', title: `Last seen ${ago(p.last / 1000)}` }, trendBars(p.trend, p.level), h('span', { class: 'plast' }, ago(p.last / 1000))),
+          h('span', { class: 'pa' },
+            h('button', { class: 'mini', type: 'button', title: 'Leave these lines out of the search', onclick: () => addTerm('-pattern:' + p.id) }, 'Hide'))));
+    }));
   }
 
   function drawMore() {
@@ -1507,9 +1634,10 @@ function logsView(params, main, toolbar) {
     const f = filters();
     const wantFacets = !facets || Date.now() - facetsAt > 60000;
     let res, hist, fc;
+    const pats = state.view === 'patterns';
     try {
       [res, hist, fc] = await Promise.all([
-        api('/api/v1/logs?' + q({ ...f, limit: 200 })),
+        api(pats ? '/api/v1/logs/patterns?' + q({ ...f, limit: 100 }) : '/api/v1/logs?' + q({ ...f, limit: 200 })),
         api('/api/v1/logs/histogram?' + q(f)),
         wantFacets ? api('/api/v1/logs/facets?range=168h') : null,
       ]);
@@ -1520,9 +1648,10 @@ function logsView(params, main, toolbar) {
       searchErr.textContent = err.message;
       searchErr.hidden = false;
       stale = false;
-      if (!list.childElementCount) {
+      const box = pats ? patBox : list;
+      if (!box.childElementCount) {
         // Nothing shown yet, so there are no last results to keep.
-        list.replaceChildren(h('div', { class: 'empty-state' }, h('h2', null, 'Check the search'),
+        box.replaceChildren(h('div', { class: 'empty-state' }, h('h2', null, 'Check the search'),
           h('p', null, err.message + '.'),
           h('button', { class: 'btn', type: 'button', onclick: clearAll }, 'Clear filters')));
       }
@@ -1539,13 +1668,34 @@ function logsView(params, main, toolbar) {
       fill(sourceList, fc.sources.map((x) => h('option', { value: x })));
       drawHelp();
     }
+    stale = false;
+    drawZoom();
+    if (pats) {
+      patterns = res;
+      lines = [];
+      head = 0;
+      drawVolume(hist);
+      drawPatterns();
+      drawPatternNote();
+      return;
+    }
     lines = res.lines;
     next = res.next;
     head = res.head;
-    stale = false;
-    drawZoom();
     drawVolume(hist);
     drawList();
+  }
+
+  // refreshPatterns updates the counts, unless someone is looking at the
+  // rows, which would jump as the order changes.
+  async function refreshPatterns() {
+    if (pointerIn) return;
+    const my = gen;
+    const res = await api('/api/v1/logs/patterns?' + q({ ...filters(), limit: 100 }));
+    if (my !== gen || pointerIn) return;
+    patterns = res;
+    drawPatterns();
+    drawHead();
   }
 
   async function loadOlder(e) {
@@ -1569,7 +1719,7 @@ function logsView(params, main, toolbar) {
 
   // tail fetches lines that arrived since the last look and puts them on top.
   async function tail() {
-    if (stale || state.from || tailing) return;
+    if (stale || state.from || tailing || state.view === 'patterns') return;
     if (!head) { stale = true; return full(); }
     tailing = true;
     const my = gen;
@@ -1604,6 +1754,7 @@ function logsView(params, main, toolbar) {
       const my = gen;
       const hist = await api('/api/v1/logs/histogram?' + q(filters()));
       if (my === gen) drawVolume(hist);
+      if (state.view === 'patterns') return refreshPatterns();
       await tail();
     },
   };

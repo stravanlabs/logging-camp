@@ -225,6 +225,30 @@ func (s *Server) handleLogHistogram(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleLogPatterns groups matching lines by pattern, most common first.
+func (s *Server) handleLogPatterns(w http.ResponseWriter, r *http.Request) {
+	q, err := s.logQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limit, err := intParam(r, "limit", 50)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := s.logs.Patterns(q, int(limit), 30)
+	if errors.Is(err, logstore.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), logstore.ErrInvalid.Error()+": "))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // handleLogContext returns the lines around one line from the same stream.
 func (s *Server) handleLogContext(w http.ResponseWriter, r *http.Request) {
 	id, err1 := intParam(r, "id", 0)

@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/logs/histogram", s.handleLogHistogram)
 	read.HandleFunc("GET /api/v1/logs/context", s.handleLogContext)
 	read.HandleFunc("GET /api/v1/logs/facets", s.handleLogFacets)
+	read.HandleFunc("GET /api/v1/logs/patterns", s.handleLogPatterns)
 	read.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
 	})

@@ -21,6 +21,7 @@ import (
 //	user_id:*               the field is present
 //	-path:/health*          leave these lines out
 //	host:web-* source:*nginx* level:error,warn
+//	pattern:1a2b3c4d        lines like this one (see Patterns)
 //
 // key:value only counts as a field when some line has that field or tag,
 // so a search for localhost:8080 still finds the text. A short name also
@@ -58,6 +59,8 @@ type compiled struct {
 	fts    ftsParts
 	levels []int // nil means any
 	fields []fieldFilter
+
+	patterns, notPatterns []uint32
 }
 
 // compile reads the search text. Callers hold s.mu, since telling fields
@@ -95,6 +98,18 @@ func (s *Store) compile(q Query) (compiled, error) {
 					notLevels = append(notLevels, lv)
 				} else {
 					levels = append(levels, lv)
+				}
+			}
+		case key == "pattern":
+			for _, v := range splitValues(m[2]) {
+				id, err := ParsePattern(v)
+				if err != nil {
+					return c, err
+				}
+				if t.negate {
+					c.notPatterns = append(c.notPatterns, id)
+				} else {
+					c.patterns = append(c.patterns, id)
 				}
 			}
 		case s.knownKey(key):

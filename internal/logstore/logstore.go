@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS lines (
 	stream  INTEGER NOT NULL,
 	level   INTEGER NOT NULL,
 	message TEXT NOT NULL,
-	attrs   TEXT NOT NULL DEFAULT ''
+	attrs   TEXT NOT NULL DEFAULT '',
+	pattern INTEGER NOT NULL DEFAULT 0 -- logparse.PatternID; 0 until grouped
 );
 CREATE INDEX IF NOT EXISTS lines_ts ON lines (ts);
 CREATE INDEX IF NOT EXISTS lines_stream_ts ON lines (stream, ts);
@@ -59,7 +60,23 @@ CREATE TABLE IF NOT EXISTS fields (
 	key   TEXT PRIMARY KEY,
 	lines INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS patterns (
+	id       INTEGER PRIMARY KEY,
+	template TEXT NOT NULL,
+	lines    INTEGER NOT NULL,
+	first    INTEGER NOT NULL,
+	last     INTEGER NOT NULL
+);
 `
+
+// migrate brings a day file written by an older version up to date. Its
+// lines get patterns later, in the background.
+const migrate = `ALTER TABLE lines ADD COLUMN pattern INTEGER NOT NULL DEFAULT 0`
+
+const patternIndex = `CREATE INDEX IF NOT EXISTS lines_pattern ON lines (pattern, ts)`
+
+// lineCols are the columns query reads.
+const lineCols = `id, ts, stream, level, message, attrs, pattern`
 
 // Levels are stored as small integers; Levels[i] names level i.
 var Levels = []string{"other", logparse.Debug, logparse.Info, logparse.Warn, logparse.Error}
@@ -92,6 +109,9 @@ type Store struct {
 	mu      sync.RWMutex // guards days; prune holds it exclusively
 	days    map[int64]*day
 	head    atomic.Int64 // highest id handed out
+
+	stop chan struct{} // closed by Close, to end the pattern backfill
+	wg   sync.WaitGroup
 }
 
 type day struct {
@@ -102,6 +122,8 @@ type day struct {
 	streams map[string]*Stream
 	byID    map[int64]*Stream
 	fields  map[string]int // attribute names, and how many lines have each
+
+	ungrouped bool // some lines have no pattern yet; guarded by Store.writeMu
 }
 
 type Stream struct {
@@ -122,6 +144,7 @@ type Line struct {
 	Message string            `json:"message"`
 	Tags    map[string]string `json:"tags,omitempty"`
 	Attrs   map[string]string `json:"attrs,omitempty"`
+	Pattern string            `json:"pattern,omitempty"` // the group of similar lines it's in
 }
 
 var dayFile = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\.db$`)
@@ -132,7 +155,7 @@ func Open(dir string, retention time.Duration) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("logstore: %w", err)
 	}
-	s := &Store{dir: dir, retention: retention, days: map[int64]*day{}}
+	s := &Store{dir: dir, retention: retention, days: map[int64]*day{}, stop: make(chan struct{})}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("logstore: %w", err)
@@ -163,10 +186,23 @@ func Open(dir string, retention time.Duration) (*Store, error) {
 		s.days[newest].db.QueryRow(`SELECT max(id) FROM lines`).Scan(&maxID)
 		s.head.Store(newest*idSpan + maxID.Int64)
 	}
+	for _, d := range s.days {
+		if d.ungrouped {
+			s.wg.Add(1)
+			go s.groupOldLines()
+			break
+		}
+	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
+	select {
+	case <-s.stop:
+	default:
+		close(s.stop)
+	}
+	s.wg.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for num, d := range s.days {
@@ -190,7 +226,20 @@ func (s *Store) openDay(num int64) (*day, error) {
 		db.Close()
 		return nil, fmt.Errorf("logstore: %s: %w", filepath.Base(file), err)
 	}
+	var hasPattern bool
+	db.QueryRow(`SELECT count(*) > 0 FROM pragma_table_info('lines') WHERE name = 'pattern'`).Scan(&hasPattern)
+	if !hasPattern {
+		if _, err := db.Exec(migrate); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("logstore: %s: %w", filepath.Base(file), err)
+		}
+	}
+	if _, err := db.Exec(patternIndex); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("logstore: %s: %w", filepath.Base(file), err)
+	}
 	d := &day{num: num, db: db, streams: map[string]*Stream{}, byID: map[int64]*Stream{}, fields: map[string]int{}}
+	db.QueryRow(`SELECT EXISTS (SELECT 1 FROM lines WHERE pattern = 0)`).Scan(&d.ungrouped)
 	frows, err := db.Query(`SELECT key, lines FROM fields`)
 	if err != nil {
 		db.Close()
@@ -270,6 +319,9 @@ type pendingLine struct {
 	msg    string
 	attrs  string
 	keys   []string // attribute names, for the fields table
+
+	pattern  uint32
+	template string
 }
 
 // Ingest stores a payload and returns how many lines it kept. Each line is
@@ -335,9 +387,11 @@ func (s *Store) Ingest(p model.LogPayload, now time.Time) (int, error) {
 			lv = en.Level
 		}
 		tagStr := model.FormatTags(tags)
+		tpl := logparse.Pattern(msg)
 		byDay[ts/dayMs] = append(byDay[ts/dayMs], pendingLine{
 			ts: ts, key: streamKey(p.Host, source, tagStr), source: source, tags: tags, tagStr: tagStr,
 			level: levelNum(lv), msg: msg, attrs: encodeAttrs(attrs), keys: sortedKeysOf(attrs),
+			pattern: logparse.PatternID(tpl), template: tpl,
 		})
 	}
 	if len(byDay) == 0 {
@@ -381,7 +435,7 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 		return 0, err
 	}
 	defer insStream.Close()
-	insLine, err := tx.Prepare(`INSERT INTO lines (ts, stream, level, message, attrs) VALUES (?, ?, ?, ?, ?)`)
+	insLine, err := tx.Prepare(`INSERT INTO lines (ts, stream, level, message, attrs, pattern) VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -392,6 +446,7 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 	}
 	defer insFTS.Close()
 	fieldCounts := map[string]int{}
+	groups := patternCounts{}
 
 	created := map[string]*Stream{}
 	var maxID int64
@@ -407,7 +462,7 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 			}
 			created[l.key] = st
 		}
-		res, err := insLine.Exec(l.ts, st.ID, l.level, l.msg, l.attrs)
+		res, err := insLine.Exec(l.ts, st.ID, l.level, l.msg, l.attrs, l.pattern)
 		if err != nil {
 			return 0, err
 		}
@@ -418,7 +473,11 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 		for _, k := range l.keys {
 			fieldCounts[k]++
 		}
+		groups.add(l.pattern, l.template, l.ts)
 		maxID = max(maxID, id)
+	}
+	if err := groups.save(tx); err != nil {
+		return 0, err
 	}
 	for k, n := range fieldCounts {
 		if _, err := tx.Exec(`INSERT INTO fields (key, lines) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET lines = lines + excluded.lines`, k, n); err != nil {
@@ -607,6 +666,12 @@ func (d *day) where(q Query, c compiled) (clause string, args []any, ok bool) {
 		}
 		conds = append(conds, "level IN ("+strings.Join(nums, ",")+")")
 	}
+	if len(c.patterns) > 0 {
+		conds = append(conds, "pattern IN ("+joinNums(c.patterns)+")")
+	}
+	if len(c.notPatterns) > 0 {
+		conds = append(conds, "pattern NOT IN ("+joinNums(c.notPatterns)+")")
+	}
 	match := []string{}
 	if fts.match != "" {
 		match = append(match, fts.match)
@@ -683,7 +748,7 @@ func (s *Store) Search(q Query) ([]Line, error) {
 			args = append(args, q.BeforeTs, q.BeforeTs, q.BeforeID-d.num*idSpan)
 		}
 		args = append(args, q.Limit-len(out))
-		lines, err := d.query(`SELECT id, ts, stream, level, message, attrs FROM lines WHERE `+clause+` ORDER BY `+order+` LIMIT ?`, args...)
+		lines, err := d.query(`SELECT `+lineCols+` FROM lines WHERE `+clause+` ORDER BY `+order+` LIMIT ?`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -709,8 +774,12 @@ func (d *day) query(sqlText string, args ...any) ([]Line, error) {
 		var stream int64
 		var level int
 		var attrs string
-		if err := rows.Scan(&l.ID, &l.Ts, &stream, &level, &l.Message, &attrs); err != nil {
+		var pattern uint32
+		if err := rows.Scan(&l.ID, &l.Ts, &stream, &level, &l.Message, &attrs, &pattern); err != nil {
 			return nil, err
+		}
+		if pattern != 0 {
+			l.Pattern = PatternName(pattern)
 		}
 		l.ID += d.num * idSpan
 		l.Level = levelName(level)
@@ -796,7 +865,7 @@ func (s *Store) Context(id int64, n int) ([]Line, error) {
 		}
 		return nil, err
 	}
-	cols := `SELECT id, ts, stream, level, message, attrs FROM lines WHERE stream = ? AND `
+	cols := `SELECT ` + lineCols + ` FROM lines WHERE stream = ? AND `
 	before, err := d.query(cols+`(ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT ?`, stream, ts, ts, local, n)
 	if err != nil {
 		return nil, err
