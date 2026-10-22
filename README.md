@@ -109,7 +109,7 @@ The Logs page searches every line from every host. It shows a volume chart split
 
 ### Patterns
 
-The Patterns view groups lines that differ only in numbers, IDs, times, addresses and quoted values. `user 42 logged in from 10.0.0.7` and `user 7 logged in from 10.0.0.9` both become `user <num> logged in from <ip>`. Access-log lines group by method, path and status class, such as `"GET /api/offers/<num>" 2xx`.
+The Patterns view groups lines that differ only in numbers, IDs, times, addresses and quoted values. `user 42 logged in from 10.0.0.7` and `user 7 logged in from 10.0.0.9` both become `user <num> logged in from <ip>`. Access-log lines group by method, path and status class, such as `"GET /api/offers/<num>" 2xx`. Lines whose fields describe a request group the same way. For example, a JSON `request completed` line with `method`, `path` and `status` fields becomes `request completed "GET /api/offers/<num>" 5xx`. Failed requests then get their own row.
 
 Each pattern shows how many lines it covers, how many are errors, a trend across the range, and its newest line. A pattern is marked **new** when none of its lines came before the range, so a fresh kind of error stands out. Click a pattern to see its lines, or hide it to see what's left. In the search box, `pattern:<id>` and `-pattern:<id>` do the same.
 

@@ -387,7 +387,7 @@ func (s *Store) Ingest(p model.LogPayload, now time.Time) (int, error) {
 			lv = en.Level
 		}
 		tagStr := model.FormatTags(tags)
-		tpl := logparse.Pattern(msg)
+		tpl := logparse.Pattern(msg, attrs)
 		byDay[ts/dayMs] = append(byDay[ts/dayMs], pendingLine{
 			ts: ts, key: streamKey(p.Host, source, tagStr), source: source, tags: tags, tagStr: tagStr,
 			level: levelNum(lv), msg: msg, attrs: encodeAttrs(attrs), keys: sortedKeysOf(attrs),

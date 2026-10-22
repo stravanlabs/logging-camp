@@ -2,6 +2,7 @@ package logstore
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -11,8 +12,9 @@ import (
 )
 
 // Every line belongs to a pattern: its message with the numbers, IDs, times
-// and addresses taken out (see logparse.Pattern). Patterns turn ten thousand
-// near-identical lines into one row with a count, and show what's new.
+// and addresses taken out, plus its request when it has one (see
+// logparse.Pattern). Patterns turn ten thousand near-identical lines into
+// one row with a count, and show what's new.
 
 // PatternName is how a pattern ID appears in the API and the search box.
 func PatternName(id uint32) string { return fmt.Sprintf("%08x", id) }
@@ -281,18 +283,18 @@ func (s *Store) groupBatch(n int) (bool, error) {
 		if !d.ungrouped {
 			continue
 		}
-		rows, err := d.db.Query(`SELECT id, ts, message FROM lines WHERE pattern = 0 LIMIT ?`, n)
+		rows, err := d.db.Query(`SELECT id, ts, message, attrs FROM lines WHERE pattern = 0 LIMIT ?`, n)
 		if err != nil {
 			return false, err
 		}
 		type line struct {
-			id, ts int64
-			msg    string
+			id, ts     int64
+			msg, attrs string
 		}
 		var batch []line
 		for rows.Next() {
 			var l line
-			if err := rows.Scan(&l.id, &l.ts, &l.msg); err != nil {
+			if err := rows.Scan(&l.id, &l.ts, &l.msg, &l.attrs); err != nil {
 				rows.Close()
 				return false, err
 			}
@@ -309,7 +311,11 @@ func (s *Store) groupBatch(n int) (bool, error) {
 		}
 		groups := patternCounts{}
 		for _, l := range batch {
-			tpl := logparse.Pattern(l.msg)
+			var attrs map[string]string
+			if l.attrs != "" {
+				_ = json.Unmarshal([]byte(l.attrs), &attrs)
+			}
+			tpl := logparse.Pattern(l.msg, attrs)
 			id := logparse.PatternID(tpl)
 			if _, err := tx.Exec(`UPDATE lines SET pattern = ? WHERE id = ?`, id, l.id); err != nil {
 				tx.Rollback()

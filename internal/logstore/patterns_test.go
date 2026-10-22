@@ -129,3 +129,35 @@ INSERT INTO streams VALUES (1, 'web-1', 'app', '');`
 		t.Errorf("new and old lines should share a pattern: %+v", res)
 	}
 }
+
+// JSON request logs that share a message split by request, as access logs
+// do, so failures don't hide among successes.
+func TestPatternsSplitRequests(t *testing.T) {
+	s := open(t, t.TempDir())
+	var lines []model.LogLine
+	for i := range 6 {
+		status, level := 200, "info"
+		if i >= 4 {
+			status, level = 500, "error"
+		}
+		lines = append(lines, model.LogLine{Ts: ms(noon.Add(-time.Duration(i) * time.Minute)),
+			Message: fmt.Sprintf(`{"message":"request completed","level":%q,"method":"GET","path":"/api/v1/offers/%d","status":%d}`, level, i, status)})
+	}
+	if _, err := s.Ingest(model.LogPayload{Host: "api-1", Lines: lines}, noon); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Patterns(Query{From: ms(noon.Add(-time.Hour)), To: ms(noon) + 1}, 10, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Groups != 2 {
+		t.Fatalf("got %d groups: %+v", res.Groups, res.Patterns)
+	}
+	ok, failed := res.Patterns[0], res.Patterns[1]
+	if ok.Template != `request completed "GET /api/v1/offers/<num>" 2xx` || ok.Count != 4 || ok.Errors != 0 {
+		t.Errorf("ok pattern = %+v", ok)
+	}
+	if failed.Template != `request completed "GET /api/v1/offers/<num>" 5xx` || failed.Count != 2 || failed.Errors != 2 {
+		t.Errorf("failed pattern = %+v", failed)
+	}
+}

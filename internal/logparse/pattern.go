@@ -8,21 +8,16 @@ import (
 	"unicode/utf8"
 )
 
-// Pattern reduces a message to its shape, so lines that differ only in
+// Pattern reduces a line to its shape, so lines that differ only in
 // numbers, IDs, times and addresses group together. "user 42 logged in from
 // 10.0.0.7" and "user 7 logged in from 10.0.0.9" both become "user <num>
-// logged in from <ip>". Only the first line counts, so stack traces group
-// by their error. Access log lines become their method, path and status
-// class, such as `<ip> "GET /api/offers/<num>" 2xx`.
-func Pattern(msg string) string {
+// logged in from <ip>". Only the first line of the message counts, so stack
+// traces group by their error. Access log lines become their method, path
+// and status class, such as `<ip> "GET /api/offers/<num>" 2xx`, and so do
+// lines whose fields describe a request (see withRequest).
+func Pattern(msg string, attrs map[string]string) string {
 	first, _, _ := strings.Cut(msg, "\n")
-	first = strings.TrimSpace(first)
-	if len(first) > 400 {
-		first = first[:400]
-		for !utf8.ValidString(first) {
-			first = first[:len(first)-1]
-		}
-	}
+	first = cut(strings.TrimSpace(first), 400)
 	if m := accessLine.FindStringSubmatch(first); m != nil {
 		path, _, _ := strings.Cut(m[4], "?")
 		return fmt.Sprintf(`<ip> "%s %s" %cxx`, m[3], maskTokens(path), m[5][0])
@@ -39,13 +34,93 @@ func Pattern(msg string) string {
 	})
 	s = maskTokens(s)
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 300 {
-		s = s[:300]
-		for !utf8.ValidString(s) {
-			s = s[:len(s)-1]
-		}
+	return withRequest(cut(s, 300), attrs)
+}
+
+// cut shortens s to at most n bytes without splitting a character.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
 	}
 	return s
+}
+
+// Fields that describe an HTTP request, as apps, frameworks and
+// OpenTelemetry name them, best first: a route such as /offers/{id} groups
+// better than the path it matched.
+var (
+	methodKeys = []string{"method", "http.method", "http.request.method", "request.method", "req.method", "http_method", "httpMethod"}
+	pathKeys   = []string{"route", "http.route", "request.route", "path", "url.path", "http.target", "request.path", "req.path",
+		"uri", "request_uri", "request.uri", "url", "url.full", "http.url", "request.url", "req.url"}
+	statusKeys = []string{"status", "status_code", "statusCode", "http.status_code", "http.response.status_code",
+		"response.status", "response.status_code", "res.statusCode", "res.status", "http.status"}
+	httpMethods = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true, "CONNECT": true, "TRACE": true}
+)
+
+// withRequest adds a line's request to its pattern, so structured request
+// logs split like access logs: "request completed" with method, path and
+// status fields becomes `request completed "GET /api/offers/<num>" 5xx`.
+// A line counts as a request only with an HTTP method or status, so a
+// field such as path=/etc/app.yaml on its own is left out.
+func withRequest(s string, attrs map[string]string) string {
+	if len(attrs) == 0 {
+		return s
+	}
+	var method, path, class string
+	for _, k := range methodKeys {
+		if v := strings.ToUpper(attrs[k]); httpMethods[v] {
+			method = v
+			break
+		}
+	}
+	for _, k := range statusKeys {
+		if v := attrs[k]; len(v) == 3 && v[0] >= '1' && v[0] <= '5' && strings.Trim(v, "0123456789") == "" {
+			class = v[:1] + "xx"
+			break
+		}
+	}
+	if method == "" && class == "" {
+		return s
+	}
+	for _, k := range pathKeys {
+		if path = requestPath(attrs[k]); path != "" {
+			break
+		}
+	}
+	var req []string
+	// A message such as "GET /offers/7 200" names its request already.
+	if path != "" && !strings.Contains(s, path) {
+		if method != "" {
+			path = method + " " + path
+		}
+		req = append(req, `"`+path+`"`)
+	}
+	if class != "" {
+		req = append(req, class)
+	}
+	return strings.TrimSpace(s + " " + strings.Join(req, " "))
+}
+
+// requestPath reads a path or URL as its path alone, with numbers and IDs
+// masked, or "" when v isn't one.
+func requestPath(v string) string {
+	if _, rest, ok := strings.Cut(v, "://"); ok {
+		i := strings.IndexByte(rest, '/')
+		if i < 0 {
+			return "/"
+		}
+		v = rest[i:]
+	}
+	if !strings.HasPrefix(v, "/") {
+		return ""
+	}
+	v, _, _ = strings.Cut(v, "?")
+	v, _, _ = strings.Cut(v, "#")
+	return maskTokens(cut(v, 120))
 }
 
 // PatternID names a pattern in a few bytes, the same on every day and every

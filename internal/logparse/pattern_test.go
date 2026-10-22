@@ -25,11 +25,45 @@ func TestPattern(t *testing.T) {
 		{"", ""},
 	}
 	for _, c := range cases {
-		if got := Pattern(c.in); got != c.want {
+		if got := Pattern(c.in, nil); got != c.want {
 			t.Errorf("Pattern(%q)\n got %q\nwant %q", c.in, got, c.want)
 		}
 	}
 	if PatternID("a") == PatternID("b") || PatternID("a") != PatternID("a") || PatternID("") == 0 {
 		t.Error("PatternID should be stable and distinct")
+	}
+}
+
+func TestPatternRequest(t *testing.T) {
+	cases := []struct {
+		msg   string
+		attrs map[string]string
+		want  string
+	}{
+		{"request completed", map[string]string{"method": "GET", "path": "/api/v1/offers/77", "status": "200", "duration_ms": "89"},
+			`request completed "GET /api/v1/offers/<num>" 2xx`},
+		{"request completed", map[string]string{"method": "get", "path": "/api/v1/offers/78?page=2", "status": "503"},
+			`request completed "GET /api/v1/offers/<num>" 5xx`},
+		// Laravel's context, and OpenTelemetry's names, with the route
+		// preferred over the path.
+		{"[2026-10-22 15:00:49] production.INFO: API request", map[string]string{"method": "POST", "uri": "/api/v1/clicks", "status": "201"},
+			`[<time>] production.INFO: API request "POST /api/v1/clicks" 2xx`},
+		{"handled", map[string]string{"http.request.method": "GET", "http.route": "/offers/{id}", "url.path": "/offers/9", "http.response.status_code": "404"},
+			`handled "GET /offers/{id}" 4xx`},
+		{"fetched", map[string]string{"method": "GET", "url": "https://partner.example.com/feed/42.xml?key=x"},
+			`fetched "GET /feed/<id>"`},
+		// A message that names its request already gets the status alone.
+		{"GET /api/v1/offers/7 200 in 9ms", map[string]string{"method": "GET", "path": "/api/v1/offers/7", "status": "200"},
+			`GET /api/v1/offers/<num> <num> in <num>ms 2xx`},
+		{"upstream failed", map[string]string{"status": "502"}, "upstream failed 5xx"},
+		// Not requests: no HTTP method or status.
+		{"config loaded", map[string]string{"path": "/etc/app/config.yaml"}, "config loaded"},
+		{"job done", map[string]string{"status": "done", "method": "sync", "path": "/tmp/x"}, "job done"},
+		{"odd", map[string]string{"status": "999"}, "odd"},
+	}
+	for _, c := range cases {
+		if got := Pattern(c.msg, c.attrs); got != c.want {
+			t.Errorf("Pattern(%q, %v)\n got %q\nwant %q", c.msg, c.attrs, got, c.want)
+		}
 	}
 }
