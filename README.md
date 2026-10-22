@@ -46,7 +46,7 @@ Copy `underdog.example.yaml` to `underdog.yaml`, then run `underdog server --con
 - `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
 - `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
 - `ui.username` and `ui.password` turn on basic auth for the dashboard. API keys also work on the read API.
-- `alerts.slack_webhook` and `alerts.rules` control alerting. A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
+- `alerts.rules` control alerting, and `alerts.slack_webhook` and `alerts.webhooks` say where alerts go. See [Alerts](#alerts). A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
 - A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
 
 `${VAR}` in the config file is filled from the environment, so secrets can stay out of the file.
@@ -264,6 +264,24 @@ The search box works like the logs one:
 | `-name:"GET /health"` | leave these out |
 | `timeout` | the name, the error or an attribute contains this text |
 
+## Alerts
+
+The Alerts page lists what is firing, every rule, and what fired in the last 7 days.
+
+- **Mute.** A rule, or one alert on one host, can be muted for an hour up to a week. A muted alert still shows on the page but sends nothing. If it is still firing when the mute ends, it is sent then.
+- **History.** Each alert that fired is kept with when it started and how long it lasted, as long as metrics are kept. Restarting the server doesn't send alerts again that already went out.
+- **Where alerts go.** `alerts.slack_webhook` posts to Slack. `alerts.webhooks` lists URLs that each get every alert as JSON. A failed send is tried twice more. **Send a test** on the Alerts page checks them all.
+
+A webhook gets a body like this:
+
+```json
+{"status": "firing", "rule": "High CPU", "host": "web-1", "metric": "cpu.usage_pct",
+ "value": 97, "op": ">", "threshold": 90, "since": 1700000000, "at": 1700000060,
+ "url": "https://underdog.internal/#/host/web-1", "text": ":rotating_light: *High CPU* is firing on web-1: …"}
+```
+
+`status` is `firing`, `resolved` or `test`. A log alert has `query` in place of `metric`. `text` is a ready-made chat message, so chat apps that accept Slack-style webhooks can show it as is.
+
 ## API
 
 All read endpoints accept the UI basic auth or an API key.
@@ -276,7 +294,11 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/metrics` | Metric names, series counts and tag keys. |
 | `GET /api/v1/query` | Bucketed series. Takes `metric`, `host` (glob), `tag=key:value` (repeatable), `range=6h` or `from`/`to`, `step`, `agg` (avg, max, min, sum) and `by` (`host`, a tag key, or `all`). |
 | `GET /api/v1/latest` | The newest value of each matching series. Takes the same filters as query. |
-| `GET /api/v1/alerts` | Active alerts and the configured rules. |
+| `GET /api/v1/alerts` | Active alerts, the configured rules, current mutes and where alerts go. |
+| `GET /api/v1/alerts/history` | Alerts that fired in `range` (default `168h`), and any still firing, newest first. Takes `limit` (at most 1000). |
+| `POST /api/v1/alerts/test` | Sends a test message everywhere alerts go, and reports how each went. |
+| `POST /api/v1/silences` | Mutes a rule: `rule`, optional `host`, and `for`, such as `4h` (at most `720h`). Needs `Content-Type: application/json`. |
+| `DELETE /api/v1/silences/{id}` | Ends a mute early. |
 | `GET /api/v1/logs` | Matching log lines, newest first. Takes `q` (search), `host` and `source` (globs), `level` (comma-separated), `tag=key:value`, `range` or `from`/`to`, and `limit` (at most 1000). Pass the returned `next` as `before` for the next page, or `head` as `after` to get only new lines. |
 | `GET /api/v1/logs/histogram` | Line counts per time bucket and level. Takes the same filters, and an optional `step` in seconds. |
 | `GET /api/v1/logs/context` | The lines around one line from the same source. Takes `id` and `n`. |
@@ -341,5 +363,4 @@ The code is laid out like this:
 - Alerts on trace stats, such as a service's error rate.
 - Reading the journal from inside the container image, which has no `journalctl`.
 - Downsampled rollups, so retention can stretch to months.
-- More notification targets besides Slack.
 - Process and container metrics.

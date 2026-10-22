@@ -143,6 +143,10 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/query", s.handleQuery)
 	read.HandleFunc("GET /api/v1/latest", s.handleLatest)
 	read.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+	read.HandleFunc("GET /api/v1/alerts/history", s.handleAlertHistory)
+	read.HandleFunc("POST /api/v1/alerts/test", s.handleTestAlert)
+	read.HandleFunc("POST /api/v1/silences", s.handleAddSilence)
+	read.HandleFunc("DELETE /api/v1/silences/{id}", s.handleDeleteSilence)
 	read.HandleFunc("GET /api/v1/events", s.handleEvents)
 	read.HandleFunc("DELETE /api/v1/events/{id}", s.handleDeleteEvent)
 	read.HandleFunc("GET /api/v1/logs", s.handleLogs)
@@ -449,12 +453,24 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 			alerting = append(alerting, ss)
 		}
 	}
+	now := s.now().Unix()
+	silences, err := s.store.Silences(now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	active := s.alerter.Active()
+	for i := range active {
+		active[i].MutedUntil = silencedUntil(silences, active[i].Rule, active[i].Host, now)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active":          s.alerter.Active(),
+		"active":          active,
 		"rules":           rules,
 		"searches":        alerting,
+		"silences":        silences,
 		"host_down_after": s.cfg.Alerts.HostDownAfter.String(),
 		"slack":           s.cfg.Alerts.SlackWebhook != "",
+		"destinations":    s.alerter.Destinations(),
 	})
 }
 

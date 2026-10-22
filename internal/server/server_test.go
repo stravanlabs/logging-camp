@@ -148,7 +148,7 @@ func TestAlerter(t *testing.T) {
 	}
 	a := NewAlerter(cfg, "https://underdog.example", st, nil, quiet)
 	var sent []string
-	a.notify = func(text string) { sent = append(sent, text) }
+	a.notify = func(n Notice) { sent = append(sent, n.Text) }
 
 	t0 := time.Unix(1_700_000_000, 0)
 	ingest := func(at time.Time, v float64) {

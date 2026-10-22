@@ -331,6 +331,17 @@ table.rules { width: 100%; border-collapse: collapse; }
 .sg-bell svg { width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; color: var(--accent); }
 .sg-name { font-family: var(--sans); color: var(--ink); }
 .saved-chip { margin-left: 8px; }
+.form-error { color: var(--critical); font-size: 12.5px; margin: 0 0 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Muting */
+.btn.mute { height: 28px; padding: 0 8px; font-size: 12.5px; }
+.muted-chip { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.muted-chip svg, .list li > svg { width: 13px; height: 13px; flex: none; color: var(--muted); }
+.mute-cell { text-align: right; white-space: nowrap; }
+.list .row-end { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.alert-dests { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
+.alert-dests p { font-size: 12.5px; margin: 0; flex: 1 1 320px; }
+.alert-dests [role=status] { flex-basis: 100%; }
 .help-toggle[aria-expanded="true"] { background: var(--surface-2); color: var(--ink); }
 .search-error { flex-basis: 100%; color: var(--critical); font-size: 12.5px; }
 .search-error[hidden], .search-help[hidden] { display: none; }

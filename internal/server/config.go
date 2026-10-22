@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -96,6 +97,7 @@ type UIConfig struct {
 
 type AlertConfig struct {
 	SlackWebhook  string        `yaml:"slack_webhook"`
+	Webhooks      []string      `yaml:"webhooks"` // each gets every Notice as JSON
 	HostDownAfter time.Duration `yaml:"host_down_after"`
 	EvalInterval  time.Duration `yaml:"eval_interval"`
 	Rules         []Rule        `yaml:"rules"`
@@ -182,6 +184,18 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Alerts.EvalInterval <= 0 {
 		cfg.Alerts.EvalInterval = def.Alerts.EvalInterval
 	}
+	hooks := cfg.Alerts.Webhooks[:0]
+	for i, u := range cfg.Alerts.Webhooks {
+		if u = strings.TrimSpace(u); u == "" {
+			continue // an unset ${VAR}
+		}
+		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+			// Not quoted: the URL may hold a secret.
+			return cfg, fmt.Errorf("alerts.webhooks: entry %d is not an http or https URL", i+1)
+		}
+		hooks = append(hooks, u)
+	}
+	cfg.Alerts.Webhooks = hooks
 	for i := range cfg.Alerts.Rules {
 		if r := &cfg.Alerts.Rules[i]; r.Logs != "" && r.Window <= 0 {
 			r.Window = 5 * time.Minute

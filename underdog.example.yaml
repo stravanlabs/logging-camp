@@ -35,11 +35,14 @@ ui:
 
 alerts:
   slack_webhook: ${UNDERDOG_SLACK_WEBHOOK}
+  # Each URL gets every alert as JSON, as it fires and as it resolves.
+  # Empty entries, such as an unset ${VAR}, are skipped.
+  webhooks: ["${UNDERDOG_ALERT_WEBHOOK}"]
   host_down_after: 2m     # a host that sends nothing for this long is "down"
   eval_interval: 15s
   rules:
     # A rule fires once its condition has held for "for" (default: at once),
-    # sends one Slack message, and sends one more when it resolves.
+    # sends one message, and sends one more when it resolves.
     - name: High CPU
       metric: cpu.usage_pct
       op: ">"

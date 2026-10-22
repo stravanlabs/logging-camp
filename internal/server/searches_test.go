@@ -74,7 +74,7 @@ func TestLogAlerts(t *testing.T) {
 	}
 	a := NewAlerter(cfg, "https://underdog.example", st, srv.logs, quiet)
 	var sent []string
-	a.notify = func(text string) { sent = append(sent, text) }
+	a.notify = func(n Notice) { sent = append(sent, n.Text) }
 	h := srv.Handler()
 	body := `{"name":"Checkout 5xx","q":"status:>=500","host":"api-*","alert":{"op":">","threshold":2,"window":"5m"}}`
 	if rec := do(t, h, "POST", "/api/v1/searches", strings.NewReader(body), jsonHdr); rec.Code != 201 {

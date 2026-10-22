@@ -151,8 +151,9 @@ function icon(name) {
     star: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
     starred: '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
     bell: '<path d="M4 6.8a4 4 0 0 1 8 0c0 2.9 1 4 1.6 4.6H2.4C3 10.8 4 9.7 4 6.8ZM6.4 13.4a1.7 1.7 0 0 0 3.2 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
+    muted: '<path d="M4 6.8a4 4 0 0 1 8 0c0 2.9 1 4 1.6 4.6H2.4C3 10.8 4 9.7 4 6.8ZM6.4 13.4a1.7 1.7 0 0 0 3.2 0M2 2l12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>',
   };
-  const vb = ['sun', 'moon', 'star', 'starred', 'bell'].includes(name) ? '0 0 16 16' : '0 0 12 12';
+  const vb = ['sun', 'moon', 'star', 'starred', 'bell', 'muted'].includes(name) ? '0 0 16 16' : '0 0 12 12';
   const el = document.createElementNS(SVGNS, 'svg');
   el.setAttribute('viewBox', vb);
   el.setAttribute('aria-hidden', 'true');
@@ -1012,14 +1013,73 @@ function logCondition(op, threshold, query, window, href) {
     h('a', { href, class: 'mono' }, query || 'anything'), ` in ${window}`);
 }
 
+// MUTE_FOR are the choices for muting a rule. Longer belongs in the rule.
+const MUTE_FOR = [['1h', 'for 1 hour'], ['4h', 'for 4 hours'], ['24h', 'for 1 day'], ['168h', 'for 1 week']];
+
+// whenFmt shows a time, with the day when it isn't today.
+function whenFmt(ts) {
+  const d = new Date(ts * 1000);
+  return sameDay(d, new Date()) ? timeFmt.format(d) : `${dayFmt.format(d)}, ${timeFmt.format(d)}`;
+}
+
 function alertsView(main) {
   document.title = 'Alerts · underdog';
   const body = h('div');
   main.append(body);
-  return {
+  let testNote = null; // how the last test message went
+  let errNote = null; // why muting or unmuting failed
+  let view;
+
+  // change runs a mute or unmute, then shows the result.
+  const change = async (req) => {
+    try {
+      await req;
+      errNote = null;
+    } catch (e) {
+      errNote = e.message;
+    }
+    view.refresh();
+  };
+  const mute = (rule, host, dur) => change(api('/api/v1/silences',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rule, host, for: dur }) }));
+  // muteMenu mutes a rule on one host, or everywhere without one.
+  const muteMenu = (rule, host) => {
+    const sel = h('select', { class: 'btn mute', 'aria-label': `Mute ${rule}${host ? ' on ' + host : ''}` },
+      h('option', { value: '' }, 'Mute…'), MUTE_FOR.map(([v, label]) => h('option', { value: v }, label)));
+    sel.addEventListener('change', () => { if (sel.value) { sel.blur(); mute(rule, host, sel.value); } });
+    return sel;
+  };
+  const mutedChip = (until) => h('span', { class: 'chip muted-chip' }, icon('muted'), 'Muted until ' + whenFmt(until));
+
+  const sendTest = async (btn) => {
+    btn.disabled = true;
+    try {
+      const { results } = await api('/api/v1/alerts/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const ok = results.filter((r) => !r.error).map((r) => r.to);
+      const bad = results.filter((r) => r.error).map((r) => `${r.to} failed: ${r.error}`);
+      testNote = [ok.length ? `Test sent to ${ok.join(', ')}.` : '', ...bad].filter(Boolean).join(' ');
+    } catch (e) {
+      testNote = 'Test failed: ' + e.message;
+    }
+    view.refresh();
+  };
+
+  view = {
     nav: 'alerts',
     async refresh() {
-      const a = await api('/api/v1/alerts');
+      // A rebuild would close a menu someone has open.
+      if (document.activeElement?.tagName === 'SELECT' && body.contains(document.activeElement)) return;
+      const [a, hist] = await Promise.all([api('/api/v1/alerts'), api('/api/v1/alerts/history?range=168h')]);
+      const ruleMuted = (rule) => Math.max(0, ...a.silences.filter((x) => x.rule === rule && !x.host).map((x) => x.until));
+      const muteCell = (rule) => {
+        const until = ruleMuted(rule);
+        return h('td', { class: 'mute-cell' }, until ? mutedChip(until) : muteMenu(rule, ''));
+      };
+      // tail keeps the mute menu and the duration together when a row wraps.
+      const tail = (x) => h('span', { class: 'row-end' },
+        x.muted_until ? mutedChip(x.muted_until) : muteMenu(x.rule, x.host),
+        h('span', { class: 'muted' }, 'for ' + fmtDuration(Date.now() / 1000 - x.since)));
+
       const active = a.active.length
         ? h('ul', { class: 'card list' }, a.active.map((x) => {
           if (x.kind === 'logs') {
@@ -1029,8 +1089,7 @@ function alertsView(main) {
               h('a', { href: x.link, class: 'mono' }, x.query || 'all logs'),
               x.host ? h('span', { class: 'chip' }, 'host ' + x.host) : null,
               h('span', { class: 'muted' }, `${countFmt.format(x.value)} line${x.value === 1 ? '' : 's'} in the last ${x.window} (${x.op} ${countFmt.format(x.threshold)})`),
-              h('span', { class: 'grow' }),
-              h('span', { class: 'muted' }, 'for ' + fmtDuration(Date.now() / 1000 - x.since)));
+              tail(x));
           }
           const tags = Object.entries(x.tags || {}).map(([k, v]) => `${k}:${v}`).join(', ');
           const detail = x.rule === 'Host down'
@@ -1042,37 +1101,76 @@ function alertsView(main) {
             h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host),
             tags ? h('span', { class: 'chip' }, tags) : null,
             h('span', { class: 'muted' }, detail),
-            h('span', { class: 'grow' }),
-            h('span', { class: 'muted' }, 'for ' + fmtDuration(Date.now() / 1000 - x.since)));
+            tail(x));
         }))
         : h('div', { class: 'card empty-state' }, h('h2', null, 'All quiet'), h('p', null, 'Nothing is firing or pending.'));
 
+      const silences = a.silences.length && h('ul', { class: 'card list' }, a.silences.map((x) => {
+        const btn = h('button', { class: 'btn', type: 'button' }, 'Unmute');
+        btn.addEventListener('click', () => {
+          btn.disabled = true;
+          change(api('/api/v1/silences/' + x.id, { method: 'DELETE' }));
+        });
+        return h('li', null, icon('muted'), h('span', { class: 'what' }, x.rule),
+          h('span', { class: 'muted' }, x.host ? 'on ' + x.host : 'on every host'),
+          h('span', { class: 'grow' }), h('span', { class: 'muted' }, 'until ' + whenFmt(x.until)), btn);
+      }));
+
       const rules = h('div', { class: 'card table-wrap' }, h('table', { class: 'rules' },
-        h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Scope'].map((t) => h('th', null, t)))),
+        h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Scope'].map((t) => h('th', null, t)), h('th', null, h('span', { class: 'sr-only' }, 'Mute')))),
         h('tbody', null,
-          h('tr', null, h('td', null, 'Host down'), h('td', { class: 'muted' }, `No data for longer than ${a.host_down_after}`), h('td', null, '–'), h('td', { class: 'muted' }, 'All hosts')),
+          h('tr', null, h('td', null, 'Host down'), h('td', { class: 'muted' }, `No data for longer than ${a.host_down_after}`), h('td', null, '–'), h('td', { class: 'muted' }, 'All hosts'), muteCell('Host down')),
           a.rules.map((r) => h('tr', null,
             h('td', null, r.name),
             h('td', null, r.logs
               ? logCondition(r.op, r.threshold, r.logs, fmtDuration(r.window / 1e9), '#/logs?' + q({ q: r.logs, host: r.host }))
               : h('span', { class: 'mono' }, `${r.metric} ${r.op} ${r.threshold}`)),
             h('td', null, r.for ? fmtDuration(r.for / 1e9) : 'Immediately'),
-            h('td', { class: 'muted' }, [r.host ? `host ${r.host}` : 'All hosts', ...Object.entries(r.tags || {}).map(([k, v]) => `${k}:${v}`)].join(', ')))),
+            h('td', { class: 'muted' }, [r.host ? `host ${r.host}` : 'All hosts', ...Object.entries(r.tags || {}).map(([k, v]) => `${k}:${v}`)].join(', ')),
+            muteCell(r.name))),
           a.searches.map((ss) => h('tr', null,
             h('td', null, ss.name, h('span', { class: 'chip saved-chip', title: 'Set up from the Logs page' }, 'saved search')),
             h('td', null, logCondition(ss.alert.op, ss.alert.threshold, ss.q, ss.alert.window,
               '#/logs?' + q({ q: ss.q, host: ss.host, source: ss.source, level: ss.level, view: ss.view }))),
             h('td', null, 'Immediately'),
-            h('td', { class: 'muted' }, [ss.host ? `host ${ss.host}` : 'All hosts', ss.source && `source ${ss.source}`, ss.level && `level ${ss.level}`].filter(Boolean).join(', ')))))));
+            h('td', { class: 'muted' }, [ss.host ? `host ${ss.host}` : 'All hosts', ss.source && `source ${ss.source}`, ss.level && `level ${ss.level}`].filter(Boolean).join(', ')),
+            muteCell(ss.name))))));
 
+      const past = hist.incidents.length
+        ? h('div', { class: 'card table-wrap' }, h('table', { class: 'rules history' },
+          h('thead', null, h('tr', null, ['', 'Rule', 'Where', 'Fired', 'Lasted'].map((t) => h('th', null, t)))),
+          h('tbody', null, hist.incidents.map((x) => {
+            const d = x.detail || {};
+            const where = d.kind === 'logs'
+              ? h('a', { href: d.link, class: 'mono' }, d.query || 'all logs')
+              : h('a', { href: '#/host/' + encodeURIComponent(x.host) }, x.host);
+            return h('tr', null,
+              h('td', null, x.resolved ? h('span', { class: 'muted' }, 'Resolved') : status('firing', 'Firing')),
+              h('td', null, x.rule, x.muted ? h('span', { class: 'chip saved-chip', title: 'Fired while muted, so no message was sent' }, 'muted') : null),
+              h('td', null, where),
+              h('td', { class: 'muted' }, whenFmt(x.fired)),
+              h('td', { class: 'muted' }, x.resolved ? fmtDuration(x.resolved - x.fired) : fmtDuration(Date.now() / 1000 - x.fired) + ' so far'));
+          }))))
+        : h('div', { class: 'card empty-state' }, h('p', null, 'Nothing fired in the last 7 days.'));
+
+      const dests = a.destinations;
+      const testBtn = h('button', { class: 'btn', type: 'button' }, 'Send a test');
+      testBtn.addEventListener('click', () => sendTest(testBtn));
       fill(body,
+        errNote ? h('p', { class: 'form-error', role: 'alert' }, errNote) : null,
         h('h2', { class: 'section-title' }, `Active (${a.active.length})`), active,
+        silences && [h('h2', { class: 'section-title' }, `Muted (${a.silences.length})`), silences],
         h('h2', { class: 'section-title' }, 'Rules'), rules,
-        h('p', { class: 'muted', style: 'font-size:12.5px' },
-          a.slack ? 'Notifications go to Slack.' : 'Slack is not configured, so alerts only appear here and in the server log. Set alerts.slack_webhook in the config.',
-          ' To alert on log lines, search on the Logs page, then use the star to save the search with an alert.'));
+        h('h2', { class: 'section-title' }, 'Last 7 days'), past,
+        h('div', { class: 'alert-dests' },
+          h('p', { class: 'muted' },
+            dests.length ? `Alerts go to ${dests.join(', ')}.` : 'Nowhere to send alerts yet, so they only appear here and in the server log. Set alerts.slack_webhook or alerts.webhooks in the config.',
+            ' Muted alerts still show here, but send nothing. To alert on log lines, search on the Logs page, then use the star to save the search with an alert.'),
+          dests.length ? testBtn : null,
+          testNote ? h('p', { class: 'muted', role: 'status' }, testNote) : null));
     },
   };
+  return view;
 }
 
 // ---------- logs ----------

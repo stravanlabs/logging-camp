@@ -65,6 +65,24 @@ CREATE TABLE IF NOT EXISTS events (
 	auto    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+CREATE TABLE IF NOT EXISTS silences (
+	id      INTEGER PRIMARY KEY,
+	rule    TEXT NOT NULL,
+	host    TEXT NOT NULL DEFAULT '',
+	until   INTEGER NOT NULL,
+	created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS incidents (
+	id       INTEGER PRIMARY KEY,
+	key      TEXT NOT NULL,
+	rule     TEXT NOT NULL,
+	host     TEXT NOT NULL DEFAULT '',
+	fired    INTEGER NOT NULL,
+	resolved INTEGER NOT NULL DEFAULT 0, -- 0 while firing
+	muted    INTEGER NOT NULL DEFAULT 0, -- nobody was told
+	detail   TEXT NOT NULL DEFAULT '{}'  -- JSON of the alert as it fired
+);
+CREATE INDEX IF NOT EXISTS incidents_fired ON incidents (fired);
 CREATE TABLE IF NOT EXISTS versions (
 	service TEXT NOT NULL,
 	env     TEXT NOT NULL,
@@ -643,8 +661,14 @@ func (s *Store) Prune(cutoff int64) (int64, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	if _, err := s.db.Exec(`DELETE FROM events WHERE ts < ?`, cutoff); err != nil {
-		return n, err
+	for _, q := range []string{
+		`DELETE FROM events WHERE ts < ?`,
+		`DELETE FROM incidents WHERE resolved > 0 AND resolved < ?`,
+		`DELETE FROM silences WHERE until < ?`,
+	} {
+		if _, err := s.db.Exec(q, cutoff); err != nil {
+			return n, err
+		}
 	}
 
 	var stale []string

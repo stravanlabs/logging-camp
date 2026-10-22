@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -38,6 +40,11 @@ type AlertStatus struct {
 	Query  string `json:"query,omitempty"`
 	Window string `json:"window,omitempty"`
 	Link   string `json:"link,omitempty"`
+
+	MutedUntil int64 `json:"muted_until,omitempty"` // a silence holds its notifications
+
+	notified bool  // a firing message went out
+	incident int64 // its row in the history
 }
 
 // Alerter evaluates rules against each series' newest value, Prometheus
@@ -49,19 +56,60 @@ type Alerter struct {
 	store     *store.Store
 	logs      *logstore.Store
 	log       *slog.Logger
-	notify    func(text string)
+	notify    func(Notice)
+	dests     []destination
 
-	mu     sync.Mutex
-	states map[string]*AlertStatus
+	mu       sync.Mutex
+	states   map[string]*AlertStatus
+	silences []store.Silence
 }
 
 func NewAlerter(cfg AlertConfig, publicURL string, st *store.Store, logs *logstore.Store, log *slog.Logger) *Alerter {
 	a := &Alerter{cfg: cfg, publicURL: strings.TrimRight(publicURL, "/"), store: st, logs: logs, log: log, states: map[string]*AlertStatus{}}
-	a.notify = a.sendSlack
+	a.notify = a.send
+	if cfg.SlackWebhook != "" {
+		a.dests = append(a.dests, destination{name: "Slack", url: cfg.SlackWebhook, slack: true})
+	}
+	for _, u := range cfg.Webhooks {
+		name := u
+		if pu, err := url.Parse(u); err == nil {
+			name = pu.Host // the path often holds a secret
+		}
+		a.dests = append(a.dests, destination{name: name, url: u})
+	}
+	for i := range a.dests {
+		a.dests[i].queue = make(chan Notice, 100)
+	}
+	a.restore()
 	return a
 }
 
+// restore picks up the alerts that were firing when the server stopped, so
+// they aren't sent again, and their resolution is.
+func (a *Alerter) restore() {
+	open, err := a.store.OpenIncidents()
+	if err != nil {
+		a.log.Error("load firing alerts", "err", err)
+		return
+	}
+	for _, in := range open {
+		var st AlertStatus
+		if err := json.Unmarshal(in.Detail, &st); err != nil {
+			a.closeIncident(&AlertStatus{incident: in.ID}, in.Fired)
+			continue
+		}
+		if prev, ok := a.states[in.Key]; ok {
+			a.closeIncident(prev, in.Fired)
+		}
+		st.State, st.notified, st.incident = "firing", !in.Muted, in.ID
+		a.states[in.Key] = &st
+	}
+}
+
 func (a *Alerter) Run(ctx context.Context) {
+	for _, d := range a.dests {
+		go a.deliver(ctx, d)
+	}
 	t := time.NewTicker(a.cfg.EvalInterval)
 	defer t.Stop()
 	for {
@@ -79,6 +127,11 @@ func (a *Alerter) Eval(now time.Time) {
 	defer a.mu.Unlock()
 	nowTs := now.Unix()
 	seen := map[string]bool{}
+	if sils, err := a.store.Silences(nowTs); err != nil {
+		a.log.Error("silences", "err", err) // keep the last list
+	} else {
+		a.silences = sils
+	}
 
 	down := map[string]bool{}
 	silentAfter := int64(a.cfg.HostDownAfter.Seconds())
@@ -129,9 +182,10 @@ func (a *Alerter) Eval(now time.Time) {
 	}
 
 	// Series that vanished (host deleted or pruned) drop out quietly.
-	for key := range a.states {
+	for key, st := range a.states {
 		if !seen[key] {
 			delete(a.states, key)
+			a.closeIncident(st, nowTs)
 		}
 	}
 }
@@ -209,27 +263,102 @@ func (a *Alerter) step(key string, breach bool, hold time.Duration, nowTs int64,
 	switch {
 	case breach && !ok:
 		cur.State, cur.Since = "pending", nowTs
-		a.states[key] = &cur
 		st = &cur
-		if hold > 0 {
-			return
-		}
+		a.states[key] = st
 	case breach:
 		st.Value = cur.Value
-	case !breach && ok:
+	case ok:
 		delete(a.states, key)
 		if st.State == "firing" {
-			cur.Since = st.Since
-			a.notify(a.message(cur, false, nowTs))
+			// Only a firing message that went out gets its resolution.
+			if st.notified {
+				cur.Since = st.Since
+				a.notify(a.notice(cur, false, nowTs))
+			}
+			a.closeIncident(st, nowTs)
 		}
 		return
 	default:
 		return
 	}
-	if st.State == "pending" && nowTs-st.Since >= int64(hold.Seconds()) {
+	switch {
+	case st.State == "pending" && nowTs-st.Since >= int64(hold.Seconds()):
 		st.State = "firing"
-		a.notify(a.message(*st, true, nowTs))
+		a.announce(st, nowTs)
+		in := store.Incident{Key: key, Rule: st.Rule, Host: st.Host, Fired: nowTs, Muted: !st.notified}
+		in.Detail, _ = json.Marshal(st)
+		id, err := a.store.OpenIncident(in)
+		if err != nil {
+			a.log.Error("alert history", "rule", st.Rule, "err", err)
+		}
+		st.incident = id
+	case st.State == "firing" && !st.notified:
+		a.announce(st, nowTs) // its silence ended while it was still firing
 	}
+}
+
+// announce sends a firing message, unless a silence holds it.
+func (a *Alerter) announce(st *AlertStatus, nowTs int64) {
+	if silencedUntil(a.silences, st.Rule, st.Host, nowTs) == 0 {
+		st.notified = true
+		a.notify(a.notice(*st, true, nowTs))
+	}
+}
+
+func (a *Alerter) closeIncident(st *AlertStatus, nowTs int64) {
+	if st.incident == 0 {
+		return
+	}
+	if err := a.store.CloseIncident(st.incident, nowTs, !st.notified); err != nil {
+		a.log.Error("alert history", "rule", st.Rule, "err", err)
+	}
+}
+
+// silencedUntil is when the last silence covering a rule on a host ends,
+// or 0 if none does.
+func silencedUntil(sils []store.Silence, rule, host string, nowTs int64) int64 {
+	var until int64
+	for _, sl := range sils {
+		if sl.Rule == rule && (sl.Host == "" || sl.Host == host) && sl.Until > nowTs && sl.Until > until {
+			until = sl.Until
+		}
+	}
+	return until
+}
+
+// A Notice is one alert firing or resolving, as sent to Slack and to
+// webhooks. Webhooks get it as JSON; Text is the Slack message, so a
+// Slack-style chat webhook shows it as is.
+type Notice struct {
+	Status    string            `json:"status"` // firing, resolved or test
+	Rule      string            `json:"rule"`
+	Host      string            `json:"host,omitempty"`
+	Tags      map[string]string `json:"tags,omitempty"`
+	Metric    string            `json:"metric,omitempty"`
+	Query     string            `json:"query,omitempty"` // for log alerts
+	Value     float64           `json:"value"`
+	Op        string            `json:"op,omitempty"`
+	Threshold float64           `json:"threshold"`
+	Since     int64             `json:"since"` // when it started breaching, unix seconds
+	At        int64             `json:"at"`
+	URL       string            `json:"url,omitempty"`
+	Text      string            `json:"text"`
+}
+
+func (a *Alerter) notice(s AlertStatus, firing bool, nowTs int64) Notice {
+	n := Notice{Status: "resolved", Rule: s.Rule, Host: s.Host, Tags: s.Tags, Metric: s.Metric, Query: s.Query,
+		Value: s.Value, Op: s.Op, Threshold: s.Threshold, Since: s.Since, At: nowTs, Text: a.message(s, firing, nowTs)}
+	if firing {
+		n.Status = "firing"
+	}
+	if a.publicURL != "" {
+		if s.Kind == "logs" {
+			n.URL = a.publicURL + "/" + s.Link
+		} else {
+			n.URL = a.publicURL + "/#/host/" + s.Host
+		}
+	}
+	return n
 }
 
 func (a *Alerter) message(s AlertStatus, firing bool, nowTs int64) string {
@@ -289,31 +418,129 @@ func fmtNum(v float64) string {
 	return s
 }
 
-func (a *Alerter) sendSlack(text string) {
-	a.log.Info("alert", "text", text)
-	if a.cfg.SlackWebhook == "" {
-		return
+// A destination is somewhere notices go: Slack, or a webhook that gets
+// the Notice as JSON. Each has its own queue, so messages arrive in order
+// and a slow one doesn't hold up the others.
+type destination struct {
+	name  string // safe to show; the URL itself may hold a secret
+	url   string
+	slack bool
+	queue chan Notice
+}
+
+// retryWaits are the pauses before each delivery attempt.
+var retryWaits = []time.Duration{0, 2 * time.Second, 10 * time.Second}
+
+func (a *Alerter) send(n Notice) {
+	a.log.Info("alert", "text", n.Text)
+	for _, d := range a.dests {
+		select {
+		case d.queue <- n:
+		default:
+			a.log.Error("alert dropped: too many waiting", "to", d.name)
+		}
 	}
-	go func() {
-		body, _ := json.Marshal(map[string]string{"text": text})
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.SlackWebhook, bytes.NewReader(body))
-		if err != nil {
-			a.log.Error("slack webhook", "err", err)
+}
+
+func (a *Alerter) deliver(ctx context.Context, d destination) {
+	for {
+		select {
+		case <-ctx.Done():
 			return
+		case n := <-d.queue:
+			var err error
+			for _, wait := range retryWaits {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+				var se statusError
+				if err = post(ctx, d, n); err == nil || (errors.As(err, &se) && se.code < 500) {
+					break // sent, or it will never take this message
+				}
+			}
+			if err != nil {
+				a.log.Error("alert not delivered", "to", d.name, "rule", n.Rule, "err", err)
+			}
 		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			a.log.Error("slack webhook", "err", err)
-			return
+	}
+}
+
+type statusError struct {
+	code   int
+	status string
+}
+
+func (e statusError) Error() string { return e.status }
+
+func post(ctx context.Context, d destination, n Notice) error {
+	var body []byte
+	if d.slack {
+		body, _ = json.Marshal(map[string]string{"text": n.Text})
+	} else {
+		body, _ = json.Marshal(n)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("bad URL")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "underdog")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // without the URL and its secret
 		}
-		resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			a.log.Error("slack webhook", "status", resp.Status)
-		}
-	}()
+		return err
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return statusError{resp.StatusCode, resp.Status}
+	}
+	return nil
+}
+
+// TestResult is how a test message went to one destination.
+type TestResult struct {
+	To    string `json:"to"`
+	Error string `json:"error,omitempty"`
+}
+
+// Test sends a test message to every destination at once, so a new
+// webhook can be checked without waiting for an alert.
+func (a *Alerter) Test(ctx context.Context, now time.Time) []TestResult {
+	n := Notice{Status: "test", Rule: "Test", At: now.Unix(), Text: ":wave: Test message from underdog. Alerts will arrive here."}
+	if a.publicURL != "" {
+		n.URL = a.publicURL + "/#/alerts"
+	}
+	out := make([]TestResult, len(a.dests))
+	var wg sync.WaitGroup
+	for i, d := range a.dests {
+		out[i].To = d.name
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := post(ctx, d, n); err != nil {
+				out[i].Error = err.Error()
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// Destinations names where notices go.
+func (a *Alerter) Destinations() []string {
+	out := []string{}
+	for _, d := range a.dests {
+		out = append(out, d.name)
+	}
+	return out
 }
 
 // Active returns pending and firing alerts, firing first.
