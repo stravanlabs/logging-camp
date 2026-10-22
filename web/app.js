@@ -224,6 +224,38 @@ function xTicks(from, to, width, fmt = timeFmt) {
 
 // ---------- line chart ----------
 
+// Events are deploys, restarts and notes, drawn on every chart as dashed
+// lines with a flag on top, so a spike can be read against what changed.
+// exactHost is a host filter that names one host, or null for a glob.
+const exactHost = (v) => (v && !/[*?,]/.test(v) ? v : null);
+
+async function loadEvents(from, to, host) {
+  try {
+    return (await api('/api/v1/events?' + q({ from: Math.floor(from), to: Math.ceil(to), host: host || null }))).events;
+  } catch {
+    return []; // markers are a bonus; the chart still works without them
+  }
+}
+
+function drawEvents(svg, events, from, to, x, top, ph) {
+  for (const ev of events) {
+    if (ev.ts < from || ev.ts > to) continue;
+    const ex = Math.round(x(ev.ts)) + 0.5;
+    svg.append(s('line', { class: 'evt', x1: ex, x2: ex, y1: top, y2: top + ph }),
+      s('path', { class: 'evt-flag', d: `M${ex - 4.5} ${top - 2}h9l-4.5 6z` }));
+  }
+}
+
+// eventRows lists the events from lo up to hi in a tooltip.
+function eventRows(tip, events, lo, hi) {
+  for (const ev of events) {
+    if (ev.ts >= lo && ev.ts < hi) {
+      tip.append(h('div', { class: 'row evt' }, h('i', { class: 'key evt-key' }),
+        h('span', null, `${clockFmt.format(new Date(ev.ts * 1000))} · ${ev.title}`)));
+    }
+  }
+}
+
 const SLOTS = 8;
 
 // LineChart draws time series as SVG with a crosshair tooltip. Colors
@@ -237,6 +269,7 @@ class LineChart {
     this.onPick = onPick; // called with a time when the chart is clicked
     this.marks = null;    // { step, buckets: [[ts, n]] }: error lines along the bottom
     this.marker = null;   // a time to draw a line at
+    this.events = [];     // deploys, restarts and notes: [{ ts, title }]
     this.series = [];
     this.hidden = new Set();
     this.slots = new Map();
@@ -272,6 +305,11 @@ class LineChart {
   // so a spike in a metric can be read against errors at the same time.
   setMarks(marks) {
     this.marks = marks;
+    this.render();
+  }
+
+  setEvents(events) {
+    this.events = events || [];
     this.render();
   }
 
@@ -410,6 +448,7 @@ class LineChart {
       const mx = Math.round(x(this.marker)) + 0.5;
       svg.append(s('line', { class: 'marker', x1: mx, x2: mx, y1: top, y2: top + ph }));
     }
+    drawEvents(svg, this.events, from, to, x, top, ph);
 
     this.cross = s('line', { class: 'cross', y1: top, y2: top + ph, visibility: 'hidden' });
     this.dots = s('g');
@@ -471,6 +510,10 @@ class LineChart {
         h('span', null, sr.label))),
     );
     if (!rows.length) this.tip.append(h('div', { class: 'row' }, h('span', null, 'No value')));
+    // The events whose markers are nearer this point than its neighbours,
+    // so hovering on a marker always lists it.
+    const ts = this.times;
+    eventRows(this.tip, this.events, i > 0 ? (ts[i - 1] + t) / 2 : -Infinity, i < ts.length - 1 ? (t + ts[i + 1]) / 2 : Infinity);
     const errs = this.markAt(t);
     if (errs) this.tip.append(h('div', { class: 'row' }, h('i', { class: 'key', style: 'background:var(--critical)' }), h('b', null, countFmt.format(errs)), h('span', null, `error log line${errs === 1 ? '' : 's'}`)));
     if (this.onPick) this.tip.append(h('div', { class: 'row hint' }, h('span', null, 'Click for logs from this time')));
@@ -871,6 +914,12 @@ function hostView(name, params, main, toolbar) {
         p.nowEl.textContent = first && first.last != null ? fmt(first.last, p.unit) : '';
         p.nowEl.title = first ? first.label + ', latest' : '';
       });
+      const r0 = results[0]?.[0];
+      if (r0) {
+        const evts = await loadEvents(r0.from, r0.to, name);
+        panels.forEach((p) => p.chart.setEvents(evts));
+        volume.setEvents(evts);
+      }
       await logsP;
     },
   };
@@ -949,6 +998,7 @@ function exploreView(params, main, toolbar) {
         const label = Object.entries(sr.group).map(([k, v]) => (k === 'host' ? v : `${k}:${v}`)).join(' · ') || state.metric;
         return { key: JSON.stringify(sr.group), label, points: sr.points };
       }), res);
+      chart.setEvents(await loadEvents(res.from, res.to, exactHost(state.host)));
     },
   };
 }
@@ -1143,6 +1193,7 @@ class VolumeChart {
     this.onPick = onPick;
     this.data = null;
     this.stacks = [];
+    this.events = [];
     this.hoverIdx = null;
     this.height = 120;
     this.el = h('div', { class: 'chart volume', tabindex: '0', role: 'img' });
@@ -1170,6 +1221,11 @@ class VolumeChart {
       byLevel: LEVELS.map((lv) => b[col[lv.key]] || 0),
       parts: VOLUME.map((g) => g.levels.reduce((n, l) => n + (b[col[l]] || 0), 0)),
     }));
+    this.render();
+  }
+
+  setEvents(events) {
+    this.events = events || [];
     this.render();
   }
 
@@ -1244,6 +1300,7 @@ class VolumeChart {
     svg.append(bars);
     const base = Math.round(y(0)) + 0.5;
     svg.append(s('line', { class: 'baseline', x1: left, x2: left + pw, y1: base, y2: base }));
+    drawEvents(svg, this.events, from, to, (t) => left + ((t - from) / (to - from)) * pw, top, ph);
     const [errs, warns, rest] = this.totals();
     this.el.setAttribute('aria-label', `Log volume: ${countFmt.format(errs + warns + rest)} lines, ${countFmt.format(errs)} errors, ${countFmt.format(warns)} warnings`);
     if (this.hoverIdx != null) this.showIdx(this.hoverIdx);
@@ -1271,8 +1328,9 @@ class VolumeChart {
       ...rows.map(([lv, n]) => h('div', { class: 'row' },
         swatch(lv.key === 'error' ? 0 : lv.key === 'warn' ? 1 : 2), h('b', null, countFmt.format(n)), h('span', null, lv.label))),
       rows.length ? null : h('div', { class: 'row' }, h('span', null, 'No lines')),
-      rows.length ? h('div', { class: 'row hint' }, h('span', null, 'Click to zoom in')) : null,
     );
+    eventRows(this.tip, this.events, st.ts, st.ts + this.data.step);
+    if (rows.length) this.tip.append(h('div', { class: 'row hint' }, h('span', null, 'Click to zoom in')));
     this.tip.style.display = 'block';
     const tw = this.tip.offsetWidth, xx = left + (i + 0.5) * bw;
     let lx = xx + 14;
@@ -1514,6 +1572,7 @@ function logsView(params, main, toolbar) {
       h('div', { class: 'stat-controls field' }, fnSel, byIn, byList,
         h('button', { class: 'btn', type: 'button', title: 'Remove this chart', onclick: () => setChart(null) }, 'Remove'))));
   let statChart = null;
+  let events = []; // markers for the charts
   fnSel.addEventListener('change', () => { state.chart.fn = fnSel.value; apply(); });
   byIn.addEventListener('change', () => { state.by = byIn.value.trim(); apply(); });
   const zoomBar = h('div', { class: 'zoom', hidden: true });
@@ -2101,6 +2160,7 @@ function logsView(params, main, toolbar) {
         unit: u.unit,
         onPick: (t) => { state.from = t; state.to = t + (statChart.range?.step || 60); apply(); },
       });
+      statChart.events = events;
     }
     const fns = field ? Object.keys(FN_LABEL) : ['count'];
     fill(fnSel, fns.map((f) => h('option', { value: f, selected: f === fn }, f === 'count' && field ? 'Count' : FN_LABEL[f])));
@@ -2207,6 +2267,11 @@ function logsView(params, main, toolbar) {
 
   function drawVolume(hist) {
     chart.setData(hist);
+    loadEvents(hist.from, hist.to, exactHost(state.host)).then((evts) => {
+      events = evts;
+      chart.setEvents(evts);
+      statChart?.setEvents(evts);
+    });
     const totals = chart.totals();
     total = totals.reduce((a, b) => a + b, 0);
     volSub.textContent = `${countFmt.format(total)} lines, counted per ${fmtDuration(hist.step)}`;

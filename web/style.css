@@ -161,6 +161,9 @@ main {
 .chart.pickable { cursor: pointer; }
 .chart .rug rect { fill: var(--critical); }
 .chart .marker { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.chart .evt { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart .evt-flag { fill: var(--ink-2); }
+.tip .evt-key { background: var(--ink-2); }
 .host-logs .vol-legend a { margin-left: 6px; font-size: 12.5px; }
 .problems:empty, .host-logs[hidden] { display: none; }
 .problems { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }

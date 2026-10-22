@@ -79,5 +79,6 @@ func (s *Server) handleOTLPTraces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "could not store spans")
 		return
 	}
+	s.noteVersions(spanVersions(spans))
 	otlpOK(w, ct)
 }

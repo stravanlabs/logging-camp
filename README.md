@@ -10,6 +10,7 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 - **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
 - **Search that helps.** The search box suggests fields and their common values as you type. Searches can be saved and shared.
 - **Alerts on log searches.** Any search can page you in Slack when it matches too many lines, or too few.
+- **Deploys on every chart.** A deploy script can mark a deploy with one curl. Host restarts and new app versions are marked on their own, so a spike can be read against what changed just before it.
 - **Everything linked.** A host's page shows its logs and marks errors on its charts. Clicking a chart opens the logs from that moment. A log line links to its host's metrics and to its trace.
 - **Secrets masked.** Passwords, tokens, card numbers and the like are masked on the host, before they leave it.
 - **OpenTelemetry.** Apps that export logs, metrics or traces over OTLP can send them straight to the server. Counters arrive as rates and histograms as percentiles, ready to chart.
@@ -95,6 +96,24 @@ Metric names may use letters, digits, `.`, `_`, `-`, `/` and `:`. The suffix set
 | `_bytes` | bytes |
 | `_bytes_per_s` | bytes per second |
 | `_seconds` | duration |
+
+## Deploys and other events
+
+Every chart draws a dashed line where something changed, and its tooltip names it. Some are noticed with no setup:
+
+- **Restarts.** A host whose uptime goes back to zero is marked as restarted, on its own charts.
+- **New versions.** An app that sends OpenTelemetry logs or traces with `service.version` is marked as deployed when the version changes, per service and environment. The first version seen is only recorded.
+
+Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart.
+
+```sh
+curl -X POST https://underdog.internal/api/v1/events \
+  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"api '"$GIT_SHA"' deployed","tags":{"by":"'"$USER"'"}}'
+```
+
+Events are kept as long as metrics.
 
 ## Logs
 
@@ -268,6 +287,9 @@ All read endpoints accept the UI basic auth or an API key.
 | `GET /api/v1/searches` | Saved searches. |
 | `POST /api/v1/searches`, `PUT /api/v1/searches/{id}` | Saves a search: `name`, `q`, optional `host`, `source`, `level`, `view` and `alert` (`op`, `threshold`, `window`). Needs `Content-Type: application/json`. |
 | `DELETE /api/v1/searches/{id}` | Deletes a saved search. |
+| `GET /api/v1/events` | Deploys, restarts and notes, oldest first. Takes `range` or `from`/`to`, and `host` for the events on that host's charts. |
+| `POST /api/v1/events` | Adds an event, with an API key: `title`, optional `kind`, `ts`, `host`, `service` and `tags`. Needs `Content-Type: application/json`. |
+| `DELETE /api/v1/events/{id}` | Deletes an event sent by mistake. |
 | `GET /api/v1/services` | Each service's requests, errors, percentiles and trend. Takes `q` (trace search), `range` or `from`/`to`, and `buckets`. |
 | `GET /api/v1/traces` | Matching requests. Takes `q`, `range` or `from`/`to`, `sort=slowest` and `limit` (at most 500). |
 | `GET /api/v1/traces/{id}` | Every span in one trace. |

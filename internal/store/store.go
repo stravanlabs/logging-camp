@@ -54,6 +54,24 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 	alert   TEXT NOT NULL DEFAULT '', -- JSON SearchAlert, or empty
 	created INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS events (
+	id      INTEGER PRIMARY KEY,
+	ts      INTEGER NOT NULL,
+	kind    TEXT NOT NULL,
+	title   TEXT NOT NULL,
+	host    TEXT NOT NULL DEFAULT '',
+	service TEXT NOT NULL DEFAULT '',
+	tags    TEXT NOT NULL DEFAULT '',
+	auto    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+CREATE TABLE IF NOT EXISTS versions (
+	service TEXT NOT NULL,
+	env     TEXT NOT NULL,
+	version TEXT NOT NULL,
+	seen    INTEGER NOT NULL,
+	PRIMARY KEY (service, env)
+);
 `
 
 type Series struct {
@@ -89,6 +107,9 @@ type Store struct {
 	series map[int64]*Series
 	latest map[int64]Sample
 	hosts  map[string]*Host
+	// versions is the last version each app reported, keyed by service
+	// and env, to notice deploys.
+	versions map[string]string
 }
 
 func Open(file string) (*Store, error) {
@@ -107,8 +128,13 @@ func Open(file string) (*Store, error) {
 		series: map[int64]*Series{},
 		latest: map[int64]Sample{},
 		hosts:  map[string]*Host{},
+
+		versions: map[string]string{},
 	}
-	if err := s.load(); err != nil {
+	if err = s.load(); err == nil {
+		err = s.loadVersions()
+	}
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -189,6 +215,10 @@ func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 
 	nowTs := now.Unix()
 	host := s.hostSnapshot(p.Host)
+	prevBoot := int64(0)
+	if host.LastSeen > 0 && host.Meta.UptimeSeconds > 0 {
+		prevBoot = host.LastSeen - host.Meta.UptimeSeconds
+	}
 	if host.FirstSeen == 0 {
 		host.FirstSeen = nowTs
 	}
@@ -198,6 +228,17 @@ func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 	}
 	if p.Meta != nil {
 		host.Meta = *p.Meta
+	}
+	// A host that booted after it last reported has restarted. Uptime is
+	// read at slightly different moments each time, so a little drift is
+	// ignored.
+	if p.Meta != nil && p.Meta.UptimeSeconds > 0 && prevBoot > 0 {
+		if boot := nowTs - p.Meta.UptimeSeconds; boot > prevBoot+120 {
+			e := Event{Ts: boot, Kind: "restart", Host: host.Name, Auto: true, Title: host.Name + " restarted"}
+			if err := insertEvent(tx, &e); err != nil {
+				return 0, err
+			}
+		}
 	}
 	tagsJSON, _ := json.Marshal(host.Tags)
 	metaJSON, _ := json.Marshal(host.Meta)
@@ -602,6 +643,9 @@ func (s *Store) Prune(cutoff int64) (int64, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if _, err := s.db.Exec(`DELETE FROM events WHERE ts < ?`, cutoff); err != nil {
+		return n, err
+	}
 
 	var stale []string
 	s.mu.RLock()
@@ -640,6 +684,9 @@ func (s *Store) deleteHostLocked(name string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM hosts WHERE name = ?`, name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM events WHERE host = ?`, name); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

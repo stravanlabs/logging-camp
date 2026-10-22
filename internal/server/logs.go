@@ -52,6 +52,7 @@ func (s *Server) handleOTLPLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.noteVersions(logVersions(payloads))
 	otlpOK(w, ct)
 }
 

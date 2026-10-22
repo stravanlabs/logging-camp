@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /otlp/v1/metrics", s.requireKey(http.HandlerFunc(s.handleOTLPMetrics)))
 	mux.Handle("POST /v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
 	mux.Handle("POST /otlp/v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
+	mux.Handle("POST /api/v1/events", s.requireKey(http.HandlerFunc(s.handleAddEvent)))
 
 	read := http.NewServeMux()
 	read.HandleFunc("GET /api/v1/hosts", s.handleHosts)
@@ -142,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	read.HandleFunc("GET /api/v1/query", s.handleQuery)
 	read.HandleFunc("GET /api/v1/latest", s.handleLatest)
 	read.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+	read.HandleFunc("GET /api/v1/events", s.handleEvents)
+	read.HandleFunc("DELETE /api/v1/events/{id}", s.handleDeleteEvent)
 	read.HandleFunc("GET /api/v1/logs", s.handleLogs)
 	read.HandleFunc("GET /api/v1/logs/histogram", s.handleLogHistogram)
 	read.HandleFunc("GET /api/v1/logs/context", s.handleLogContext)
