@@ -318,7 +318,10 @@ func decodeObject(s string) (map[string]any, bool) {
 func flatten(prefix string, v any, out map[string]string, depth int) {
 	switch x := v.(type) {
 	case map[string]any:
-		if depth >= 4 && prefix != "" {
+		// An object keyed by IDs, such as {"120": {...}, "124": {...}}, is a
+		// lookup table, not a record: as fields it would add a new name for
+		// every ID. It stays whole, and searchable, under its own name.
+		if prefix != "" && (depth >= 4 || keyedByID(x)) {
 			out[prefix] = compactJSON(x)
 			return
 		}
@@ -342,6 +345,28 @@ func flatten(prefix string, v any, out map[string]string, depth int) {
 		out[prefix] = compactJSON(x)
 	}
 }
+
+// keyedByID reports whether every key of m is an ID: a number, a UUID, or
+// a long token with digits in it, such as a ULID. Short names with a
+// digit, such as v1 or p95, are ordinary keys.
+func keyedByID(m map[string]any) bool {
+	if len(m) == 0 {
+		return false
+	}
+	for k := range m {
+		long := len(k) >= 16 && strings.ContainsAny(k, "0123456789") && wordToken.MatchString(k)
+		if !digitsOnly.MatchString(k) && !uuidKey.MatchString(k) && !long {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	digitsOnly = regexp.MustCompile(`^\d+$`)
+	uuidKey    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	wordToken  = regexp.MustCompile(`^[\w-]+$`)
+)
 
 func compactJSON(v any) string {
 	var b bytes.Buffer

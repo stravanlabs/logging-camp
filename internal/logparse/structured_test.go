@@ -102,6 +102,12 @@ func TestAnalyzeJSON(t *testing.T) {
 	if e := Analyze("{\n  \"event\": \"conversion.created\",\n  \"data\": {\"amount\": 12.5}\n}", now); e.Message != "conversion.created" || e.Attrs["data.amount"] != "12.5" {
 		t.Errorf("pretty = %+v", e)
 	}
+	// An object keyed by IDs stays one field instead of one per ID; one
+	// keyed by names is a record, flattened as usual.
+	e = Analyze(`{"msg":"search","body":{"networks":{"120":{"sub_id":"a"},"124":{"sub_id":"b"}},"lists":{"01kew44ysvrhfsea9t1d4t39cs":1},"p95":{"v1":2}}}`, now)
+	if e.Attrs["body.networks"] != `{"120":{"sub_id":"a"},"124":{"sub_id":"b"}}` || e.Attrs["body.lists"] != `{"01kew44ysvrhfsea9t1d4t39cs":1}` || e.Attrs["body.p95.v1"] != "2" || len(e.Attrs) != 3 {
+		t.Errorf("ID-keyed = %v", e.Attrs)
+	}
 	// Not JSON after all: left alone.
 	if e := Analyze(`{not json}`, now); e.Message != "{not json}" || e.Attrs != nil {
 		t.Errorf("bad json = %+v", e)
