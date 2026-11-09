@@ -1,10 +1,13 @@
 name: Test
 
-# Runs on every push to main and every pull request.
+# Runs on every push to main and every pull request, and once a week so a
+# new security advisory for Go or a library fails a run even in a quiet week.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -33,6 +36,9 @@ jobs:
 
       - name: Vet and test
         run: make test
+
+      - name: Check for known security holes
+        run: make vulncheck
 
       - name: Check the libraries match go.sum
         run: go mod verify

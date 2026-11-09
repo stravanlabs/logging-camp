@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test notices dist run-server run-agent docker clean
+.PHONY: build test vulncheck notices dist run-server run-agent docker clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/loggingcamp ./cmd/loggingcamp
@@ -9,6 +9,14 @@ build:
 test:
 	go vet ./...
 	go test -race ./...
+
+# govulncheck reports known security holes in the libraries and the Go
+# version this code is built with. Dependabot can't see this version, so
+# update it by hand under the waiting rule in CONTRIBUTING.md.
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.9.0
+
+vulncheck:
+	go run $(GOVULNCHECK) ./...
 
 # THIRD_PARTY_NOTICES.txt lists the licenses of everything compiled into the
 # binary. Run this after changing dependencies; CI fails when it's stale.
