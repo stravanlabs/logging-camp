@@ -404,6 +404,10 @@ The code is laid out like this:
 - Downsampled rollups, so retention can stretch to months.
 - Process and container metrics.
 
+## Contributing
+
+Bug reports, ideas and code changes are welcome. Code changes need a one-time contributor agreement, so they can ship in both the free and hosted versions. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 Logging Camp is source-available under the [Elastic License 2.0](LICENSE). It is not open source, because it limits one kind of use. In short:
