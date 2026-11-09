@@ -208,11 +208,35 @@ func TestRedact(t *testing.T) {
 		`charged card 4242 4242 4242 4242 ok`:                               `charged card [redacted card] ok`,
 		`signup email=pat@example.com`:                                      `signup email=[redacted]`,
 		`key AKIAIOSFODNN7EXAMPLE leaked`:                                   `key [redacted] leaked`,
+		// Gaps found in the security review.
+		`connecting to redis://:S3cretPass@cache:6379/0`:                                                   `connecting to redis://:[redacted]@cache:6379/0`,
+		`db url postgres://app:p@ssw0rd@db:5432/x`:                                                         `db url postgres://app:[redacted]@db:5432/x`,
+		`login failed for bob, password: hunter2`:                                                          `login failed for bob, password: [redacted]`,
+		`aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY`:                                 `aws_secret_access_key = [redacted]`,
+		`params {'password': 'hunter2', 'user': 'bob'}`:                                                    `params {'password': '[redacted]', 'user': 'bob'}`,
+		`--password hunter2`:                                                                               `--password [redacted]`,
+		`keytool -storepass changeit -alias web`:                                                           `keytool -storepass [redacted] -alias web`,
+		`mysql -uroot -phunter2`:                                                                           `mysql -uroot -p[redacted]`,
+		`pwd=hunter2`:                                                                                      `pwd=[redacted]`,
+		`pushing with ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789`:                                            `pushing with [redacted]`,
+		`slack token xoxb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx`:                             `slack token [redacted]`,
+		`stripe sk_live_51HabcdEFGhijklMNOPqrstUVwxyz0123456789`:                                           `stripe [redacted]`,
+		`GET https://maps.googleapis.com/maps/api/geocode/json?key=AIzaSyA1234567890abcdefghijklmnopqrstu`: `GET https://maps.googleapis.com/maps/api/geocode/json?key=[redacted]`,
+		`posting to https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX`:         `posting to https://hooks.slack.com/services/[redacted]`,
+		`GET /s3/obj?X-Amz-Credential=AKIA&X-Amz-Signature=abcdef0123456789abcdef`:                         `GET /s3/obj?X-Amz-Credential=AKIA&X-Amz-Signature=[redacted]`,
+		`session token: 9f8e7d6c5b4a39281706aa`:                                                            `session token: [redacted]`,
+		`signup email: pat@example.com`:                                                                    `signup email: [redacted]`,
 		// Left alone: not secrets.
 		`order 1792637168418 placed`:        `order 1792637168418 placed`,
 		`token_count=512 password_hash=abc`: `token_count=512 password_hash=abc`,
 		`Invalid token: expired`:            `Invalid token: expired`,
 		`basic authentication failed`:       `basic authentication failed`,
+		`clone ssh://git@github.com:22/x`:   `clone ssh://git@github.com:22/x`,
+		`GET http://h:8080/?next=a@b`:       `GET http://h:8080/?next=a@b`,
+		`mysql -h db -P3306 shop`:           `mysql -h db -P3306 shop`,
+		`app --password-file /run/db`:       `app --password-file /run/db`,
+		`password_hash: abc`:                `password_hash: abc`,
+		`design=modern config=prod`:         `design=modern config=prod`,
 	}
 	for in, want := range cases {
 		if got := r.Text(in); got != want {
@@ -226,9 +250,9 @@ func TestRedact(t *testing.T) {
 	if got := r.Text(`"GET /health?token=8f2a9c01 HTTP/1.1"`); r.Text(got) != `"GET /health?token=[redacted] HTTP/1.1"` {
 		t.Errorf("query in an access line = %q", r.Text(got))
 	}
-	attrs := map[string]string{"headers.authorization": "Bearer x", "user.password": "p", "password_reset.sent_at": "today", "token_count": "5", "csrf_token": "abc", "note": "token=xyz"}
+	attrs := map[string]string{"pwd": "hunter2", "headers.authorization": "Bearer x", "user.password": "p", "password_reset.sent_at": "today", "token_count": "5", "csrf_token": "abc", "note": "token=xyz"}
 	r.Apply("", attrs)
-	for k, want := range map[string]string{"headers.authorization": Redacted, "user.password": Redacted, "password_reset.sent_at": "today", "token_count": "5", "csrf_token": Redacted, "note": "token=" + Redacted} {
+	for k, want := range map[string]string{"pwd": Redacted, "headers.authorization": Redacted, "user.password": Redacted, "password_reset.sent_at": "today", "token_count": "5", "csrf_token": Redacted, "note": "token=" + Redacted} {
 		if attrs[k] != want {
 			t.Errorf("attrs[%s] = %q, want %q", k, attrs[k], want)
 		}

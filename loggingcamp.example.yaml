@@ -6,6 +6,12 @@ db: loggingcamp.db        # SQLite file; back it up like any other database
 retention: 168h           # keep 7 days of points
 public_url: ""            # e.g. https://loggingcamp.internal; alert messages link here
 
+# Serve HTTPS directly from these PEM files. Leave both empty when a reverse
+# proxy in front of the server handles HTTPS. Use one or the other on any
+# server others can reach, since logins and API keys are sent with requests.
+tls_cert: ""
+tls_key: ""
+
 # Agents and scripts send "Authorization: Bearer <key>". Any key in the list
 # works, which makes rotation painless. LOGGINGCAMP_API_KEY is also accepted.
 api_keys:
@@ -28,9 +34,10 @@ traces:
   max_size: ""            # e.g. 20GB; when set, the oldest days go first
 
 # The login for the dashboard and read API. The server won't start without
-# one. LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD also work. Put
-# HTTPS in front of the server, because the browser sends the password with
-# every request.
+# one. LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD also work. Use
+# HTTPS (see tls_cert above), because the browser sends the password with
+# every request. After 10 wrong logins from one address, the server allows one
+# more try every 6 seconds. Pick a password of 12 characters or more.
 ui:
   auth: password          # or off, when a VPN or a login proxy already protects it
   username: admin

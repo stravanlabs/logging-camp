@@ -67,7 +67,8 @@ Copy `loggingcamp.example.yaml` to `loggingcamp.yaml`, then run `loggingcamp ser
 - `checks.private` lets uptime checks reach private and loopback addresses. It is `on` by default. Set it to `off` if people you don't fully trust can add checks.
 - `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
 - `ui.username` and `ui.password` set the login for the dashboard and read API. The server refuses to start without them. `LOGGINGCAMP_UI_USERNAME` and `LOGGINGCAMP_UI_PASSWORD` also work. If a VPN or a login proxy already protects the server, set `ui.auth: off` instead. Scripts that read data or change settings use this login too, such as `curl -u admin:…`.
-- Put HTTPS in front of the server, such as a reverse proxy, because the browser sends the dashboard password with every request.
+- Use HTTPS on any server others can reach, because the browser sends the dashboard password with every request and agents send their key. Put a reverse proxy in front, or set `tls_cert` and `tls_key` to the PEM certificate and key files so the server serves HTTPS itself. The server warns at startup when `public_url` starts with `http://`.
+- After 10 wrong logins from one address, the server allows one more try every 6 seconds, which makes guessing the password slow. Use a password of 12 characters or more; the server warns about shorter ones. Behind a proxy every request seems to come from the proxy, so an attack slows logins for everyone until it stops.
 - `alerts.rules` control alerting, and `alerts.slack_webhook` and `alerts.webhooks` say where alerts go. See [Alerts](#alerts). A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
 - A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
 
@@ -216,15 +217,18 @@ Many apps write times without a zone. The agent works out each file's zone by co
 
 ### Masking secrets
 
-The agent masks secrets before lines leave the host, and the server masks again for lines sent straight to it. A masked value reads `[redacted]`. It masks:
+The agent masks secrets before lines leave the host, and the server masks again for lines sent straight to it. Span names and attributes are masked the same way. A masked value reads `[redacted]`. It masks:
 
 - Fields whose names say they hold a secret, such as `password`, `token`, `api_key`, `authorization`, `cookie`, `cvv` and `card_number`.
-- The same names in text, as in `password=hunter2` or `"token": "abc"`.
+- The same names in text, as in `password=hunter2`, `password: hunter2`, `aws_secret_access_key = …`, `"token": "abc"`, `'password': 'abc'` and `--password abc`.
 - `Authorization`, `Cookie` and API key headers.
-- Bearer and Basic tokens, passwords in URLs, JWTs, AWS access key IDs and private key blocks.
+- Bearer and Basic tokens, passwords in URLs, JWTs, AWS access key IDs, URL signatures and private key blocks.
+- Tokens with a known shape, even with no name in front: GitHub, GitLab, Slack, Stripe, Google API and AI provider keys, and Slack webhook URLs.
 - Card numbers. A number must pass the card checksum and look like a real card, so order IDs and timestamps are left alone.
 
 Add your own field names with `--redact-keys email,phone` on the agent, or `logs.redact_keys` on the server. Turn masking off with `--redact off` or `logs.redact: off`.
+
+Masking is a safety net, not a guarantee. It can't catch a secret written as plain prose, such as `the secret is "hunter2"`, so keep secrets out of log messages where you can.
 
 ### How the agent reads logs
 

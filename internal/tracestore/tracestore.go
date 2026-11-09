@@ -217,7 +217,7 @@ func (s *Store) Ingest(spans []model.Span, now time.Time) (int, error) {
 }
 
 func (s *Store) clean(sp *model.Span) {
-	sp.Name = clip(sp.Name, maxName)
+	sp.Name = clip(s.Redactor.Text(sp.Name), maxName)
 	if sp.Name == "" {
 		sp.Name = "(unnamed)"
 	}
@@ -232,7 +232,7 @@ func (s *Store) clean(sp *model.Span) {
 		sp.Events = sp.Events[:maxEvents]
 	}
 	for i := range sp.Events {
-		sp.Events[i].Name = clip(sp.Events[i].Name, maxName)
+		sp.Events[i].Name = clip(s.Redactor.Text(sp.Events[i].Name), maxName)
 		sp.Events[i].Attrs = s.cleanAttrs(sp.Events[i].Attrs)
 	}
 }

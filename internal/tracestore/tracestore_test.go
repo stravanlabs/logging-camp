@@ -214,3 +214,20 @@ func TestPrune(t *testing.T) {
 		t.Errorf("trace from yesterday = %d spans", len(got))
 	}
 }
+
+func TestSpanNamesMasked(t *testing.T) {
+	s := open(t)
+	s.Redactor = logparse.NewRedactor(nil)
+	sp := model.Span{TraceID: id(7, 32), SpanID: id(7, 16), Service: "web", Name: "GET /reset?token=abc123", Start: now.UnixMicro(),
+		Events: []model.SpanEvent{{Time: now.UnixMicro(), Name: "retry with password=hunter2"}}}
+	if n, err := s.Ingest([]model.Span{sp}, now); err != nil || n != 1 {
+		t.Fatalf("ingest = %d, %v", n, err)
+	}
+	got, err := s.Trace(id(7, 32))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("trace = %d spans, %v", len(got), err)
+	}
+	if got[0].Name != "GET /reset?token=[redacted]" || got[0].Events[0].Name != "retry with password=[redacted]" {
+		t.Errorf("names not masked: %q, %q", got[0].Name, got[0].Events[0].Name)
+	}
+}

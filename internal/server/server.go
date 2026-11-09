@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -38,6 +39,7 @@ type Server struct {
 	metrics *otlp.MetricConverter
 	log     *slog.Logger
 	web     fs.FS
+	logins  *loginLimiter
 	version string
 	now     func() time.Time
 	// otlpSlots holds one token per OTLP request being read and decoded.
@@ -84,6 +86,7 @@ func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.S
 		now:     time.Now,
 
 		otlpSlots: make(chan struct{}, maxOTLPAtOnce),
+		logins:    newLoginLimiter(),
 	}
 	s.alerter.checks = s.checker.Statuses
 	return s
@@ -114,15 +117,41 @@ func (s *Server) Run(ctx context.Context) error {
 		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Auth != "off")
 	if s.cfg.UI.Auth == "off" {
 		s.log.Warn("the dashboard has no login (ui.auth: off). Anyone who can reach this server can read its logs and change its settings")
+	} else if len(s.cfg.UI.Password) < 12 {
+		s.log.Warn("the dashboard password is short. Use 12 characters or more on a server others can reach")
 	}
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	tls := s.cfg.TLSCert != ""
+	if !tls && plainPublicURL(s.cfg.PublicURL) {
+		s.log.Warn("public_url uses http://, so the dashboard password and API keys travel unencrypted. " +
+			"Put an HTTPS proxy in front of the server, or set tls_cert and tls_key")
+	}
+	var err error
+	if tls {
+		err = srv.ListenAndServeTLS(s.cfg.TLSCert, s.cfg.TLSKey)
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
 }
 
-// pruneLoop drops old points hourly, and old log days every ten minutes
-// so a size cap catches up quickly when logs get busy.
+// plainPublicURL reports whether people reach the server over plain HTTP
+// from another machine.
+func plainPublicURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	switch h := u.Hostname(); h {
+	case "localhost", "127.0.0.1", "::1":
+		return false
+	default:
+		return !strings.HasSuffix(h, ".localhost")
+	}
+}
+
 // safely runs f and logs a panic instead of letting it end the server. The
 // background loops use it: one bad saved search or check must not take the
 // whole server down, again after every restart.
@@ -135,6 +164,8 @@ func safely(log *slog.Logger, what string, f func()) {
 	f()
 }
 
+// pruneLoop drops old points hourly, and old log days every ten minutes
+// so a size cap catches up quickly when logs get busy.
 func (s *Server) pruneLoop(ctx context.Context) {
 	prunePoints := func() {
 		cutoff := s.now().Add(-s.cfg.Retention).Unix()
@@ -233,7 +264,21 @@ func (s *Server) Handler() http.Handler {
 		read.Handle("GET /", http.FileServerFS(s.web))
 	}
 	mux.Handle("/", s.requireUI(read))
-	return logRequests(s.log, mux)
+	return securityHeaders(logRequests(s.log, mux))
+}
+
+// securityHeaders stops other sites from showing the dashboard in a frame,
+// where a hidden page could trick a signed-in user into clicking delete,
+// and stops browsers from guessing content types.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) validKey(r *http.Request) bool {
@@ -264,7 +309,8 @@ func (s *Server) requireKey(next http.Handler) http.Handler {
 
 // requireUI asks for the dashboard login unless ui.auth is off. API keys
 // don't work here: they sit on every agent and in apps' OTLP settings, so
-// they may only send data in. A missing login fails closed.
+// they may only send data in. A missing login fails closed. Too many wrong
+// logins from one address make it wait (see loginLimiter).
 func (s *Server) requireUI(next http.Handler) http.Handler {
 	if s.cfg.UI.Auth == "off" {
 		return next
@@ -272,10 +318,22 @@ func (s *Server) requireUI(next http.Handler) http.Handler {
 	user, pass := []byte(s.cfg.UI.Username), []byte(s.cfg.UI.Password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
-		if ok && len(user) > 0 && len(pass) > 0 && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Logging Camp"`)
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		addr, now := clientAddr(r), s.now()
+		if wait := s.logins.wait(addr, now); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+			writeError(w, http.StatusTooManyRequests, "too many wrong logins; wait a moment and try again")
+			return
+		}
+		if len(user) > 0 && len(pass) > 0 && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
 			next.ServeHTTP(w, r)
 			return
 		}
+		s.logins.fail(addr, now)
 		w.Header().Set("WWW-Authenticate", `Basic realm="Logging Camp"`)
 		writeError(w, http.StatusUnauthorized, "authentication required")
 	})

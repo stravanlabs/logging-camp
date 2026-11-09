@@ -14,21 +14,40 @@ const Redacted = "[redacted]"
 // private keys and card numbers. A nil Redactor masks nothing.
 type Redactor struct {
 	extra  map[string]bool // more field names to mask, normalized
-	assign *regexp.Regexp  // password=..., token=...
-	quoted *regexp.Regexp  // "password": "..."
+	assign *regexp.Regexp  // password=..., token = ...
+	colon  *regexp.Regexp  // password: ...
+	quoted *regexp.Regexp  // "password": "...", 'password': '...'
 }
 
 // Field-name endings that mark a secret in free text.
-const secretNames = `password|passwd|secret|token|api[_-]?key|apikey|secret[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|sessid`
+const secretNames = `password|passwd|pwd|secret|token|api[_-]?key|apikey|secret[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|sessid|signature|sig`
+
+// The names that still mark a secret when a colon follows, as in
+// "password: hunter2". Weaker names, such as token, would also catch
+// messages like "Invalid token: expired", so tokenColon handles those.
+const colonNames = `password|passwd|pwd|secret|api[_-]?key|apikey|secret[_-]?key|access[_-]?key|private[_-]?key`
 
 var (
 	privateKey = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
-	urlCreds   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)[^/\s@]+@`)
+	// The password runs to the last @ before the path, since passwords
+	// can hold an @ of their own. The user name may be empty, as in
+	// redis://:secret@cache.
+	urlCreds   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/?#\s:@]*:)[^/?#\s]+@`)
 	authScheme = regexp.MustCompile(`\b([Bb]earer|Basic) [A-Za-z0-9._~+/=-]{8,}`)
 	header     = regexp.MustCompile(`(?im)^\s*((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)\s*:\s*\S.*$`)
 	jwt        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
 	awsKeyID   = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	cardLike   = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
+	// Tokens whose shape gives them away with no field name in front:
+	// GitHub, GitLab, Slack, Stripe, Google and AI provider keys.
+	knownToken = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{30,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,})`)
+	slackHook  = regexp.MustCompile(`(hooks\.slack\.com/services/)[A-Za-z0-9/]+`)
+	// A long value after a weaker name: "token: 9f8e7d6c5b4a39281706".
+	tokenColon = regexp.MustCompile(`(?i)\b([\w.-]*(?:token|session[_-]?id|sessid|signature|cookie)[ \t]*:[ \t]*)([A-Za-z0-9._~+/=-]{16,})`)
+	// Command-line flags: --password hunter2, -storepass changeit.
+	flag = regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*(?:password|passwd|pass|secret|token|api-?key)[ \t]+)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s\['"-]\S*)`)
+	// MySQL takes the password stuck to -p: mysql -uroot -phunter2.
+	mysqlPass = regexp.MustCompile(`(\s-p)([^\s\[]\S*)`)
 )
 
 // NewRedactor builds a Redactor that also masks fields named in extra,
@@ -39,14 +58,27 @@ func NewRedactor(extra []string) *Redactor {
 	for _, k := range extra {
 		if k = strings.TrimSpace(k); k != "" {
 			r.extra[normKey(k)] = true
-			names += "|" + regexp.QuoteMeta(k)
 		}
 	}
+	names += extraNames(extra)
 	// An already masked value is matched whole, so masking twice changes
 	// nothing.
-	r.assign = regexp.MustCompile(`(?i)\b([\w.-]*(?:` + names + `)=)(\[redacted\]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'}\]]+)`)
-	r.quoted = regexp.MustCompile(`(?i)("[\w.-]*(?:` + names + `)"\s*:\s*)(\[redacted\]|"(?:[^"\\]|\\.)*"|[^\s,}\]]+)`)
+	value := `(\[redacted\]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'}\]]+)`
+	r.assign = regexp.MustCompile(`(?i)\b([\w.-]*(?:` + names + `)[ \t]*=[ \t]*)` + value)
+	r.colon = regexp.MustCompile(`(?i)\b([\w.-]*(?:` + colonNames + extraNames(extra) + `)[ \t]*:[ \t]*)` + value)
+	r.quoted = regexp.MustCompile(`(?i)((?:"[\w.-]*(?:` + names + `)"|'[\w.-]*(?:` + names + `)')\s*:\s*)(\[redacted\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}\]]+)`)
 	return r
+}
+
+// extraNames turns extra field names into more pattern alternatives.
+func extraNames(extra []string) string {
+	var b strings.Builder
+	for _, k := range extra {
+		if k = strings.TrimSpace(k); k != "" {
+			b.WriteString("|" + regexp.QuoteMeta(k))
+		}
+	}
+	return b.String()
 }
 
 // Apply masks secrets in a message and its fields, changing attrs in place,
@@ -87,13 +119,13 @@ func (r *Redactor) SensitiveKey(k string) bool {
 			return true
 		}
 	}
-	for _, s := range []string{"token", "cookie", "sessionid", "sessid", "authorization", "accesskey", "secretkey"} {
+	for _, s := range []string{"token", "cookie", "sessionid", "sessid", "authorization", "accesskey", "secretkey", "signature"} {
 		if strings.HasSuffix(n, s) {
 			return true
 		}
 	}
 	switch n {
-	case "auth", "pass", "session", "cvv", "cvc", "ssn", "cardnumber", "ccnumber", "creditcard":
+	case "auth", "pass", "pwd", "sig", "session", "cvv", "cvc", "ssn", "cardnumber", "ccnumber", "creditcard":
 		return true
 	}
 	return false
@@ -127,14 +159,29 @@ func (r *Redactor) Text(s string) string {
 	if strings.Contains(s, "earer ") || strings.Contains(s, "Basic ") {
 		s = authScheme.ReplaceAllString(s, "${1} "+Redacted)
 	}
+	if strings.Contains(s, "hooks.slack.com") {
+		s = slackHook.ReplaceAllString(s, "${1}"+Redacted)
+	}
 	lower := strings.ToLower(s)
-	if len(r.extra) > 0 || strings.ContainsAny(s, "=:") && hasAny(lower, "pass", "secret", "token", "key", "auth", "cookie", "sess") {
-		s = header.ReplaceAllStringFunc(s, func(m string) string {
-			i := strings.IndexByte(m, ':')
-			return m[:i+1] + " " + Redacted
-		})
-		s = r.assign.ReplaceAllStringFunc(s, func(m string) string { return maskValue(r.assign, m) })
-		s = r.quoted.ReplaceAllStringFunc(s, func(m string) string { return maskValue(r.quoted, m) })
+	if len(r.extra) > 0 || hasAny(lower, "pass", "pwd", "secret", "token", "key", "auth", "cookie", "sess", "sig") {
+		if len(r.extra) > 0 || strings.ContainsAny(s, "=:") {
+			s = header.ReplaceAllStringFunc(s, func(m string) string {
+				i := strings.IndexByte(m, ':')
+				return m[:i+1] + " " + Redacted
+			})
+			for _, re := range []*regexp.Regexp{r.assign, r.colon, tokenColon, r.quoted} {
+				s = re.ReplaceAllStringFunc(s, func(m string) string { return maskValue(re, m) })
+			}
+		}
+		if strings.HasPrefix(s, "-") || strings.Contains(s, " -") {
+			s = flag.ReplaceAllStringFunc(s, func(m string) string { return maskValue(flag, m) })
+		}
+	}
+	if strings.Contains(s, " -p") && strings.Contains(lower, "mysql") {
+		s = mysqlPass.ReplaceAllString(s, "${1}"+Redacted)
+	}
+	if hasAny(s, "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "k_live_", "k_test_", "AIza", "sk-ant-", "sk-proj-") {
+		s = knownToken.ReplaceAllString(s, Redacted)
 	}
 	if strings.Contains(s, "eyJ") {
 		s = jwt.ReplaceAllString(s, Redacted)

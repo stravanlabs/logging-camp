@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -157,6 +158,109 @@ func TestUIAuth(t *testing.T) {
 	}
 }
 
+func TestLoginLimit(t *testing.T) {
+	srv, _ := newTestServer(t, Config{UI: UIConfig{Auth: "password", Username: "admin", Password: "pw"}})
+	clock := time.Unix(1_792_000_000, 0)
+	srv.now = func() time.Time { return clock }
+	h := srv.Handler()
+	login := func(addr, pass string) int {
+		req := httptest.NewRequest("GET", "/api/v1/hosts", nil)
+		req.RemoteAddr = addr
+		if pass != "" {
+			req.SetBasicAuth("admin", pass)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// A browser's first request carries no login. That isn't a wrong guess.
+	for range 20 {
+		if code := login("192.0.2.1:1000", ""); code != 401 {
+			t.Fatalf("no login = %d, want 401", code)
+		}
+	}
+	for i := range loginBurst {
+		if code := login("192.0.2.1:1000", "guess"); code != 401 {
+			t.Fatalf("wrong login %d = %d, want 401", i+1, code)
+		}
+	}
+	// Out of tries: refused without checking, even the right password, so
+	// a guess can't be confirmed while waiting.
+	if code := login("192.0.2.1:1001", "pw"); code != 429 {
+		t.Errorf("right password while waiting = %d, want 429", code)
+	}
+	if code := login("198.51.100.7:1000", "pw"); code != 200 {
+		t.Errorf("another address = %d, want 200", code)
+	}
+	// IPv6 addresses in one /64 share their tries.
+	for range loginBurst {
+		login("[2001:db8::1]:1000", "guess")
+	}
+	if code := login("[2001:db8::2]:1000", "pw"); code != 429 {
+		t.Errorf("same /64 = %d, want 429", code)
+	}
+	if code := login("[2001:db8:0:1::1]:1000", "pw"); code != 200 {
+		t.Errorf("another /64 = %d, want 200", code)
+	}
+	clock = clock.Add(loginRefill)
+	if code := login("192.0.2.1:1000", "pw"); code != 200 {
+		t.Errorf("after the wait = %d, want 200", code)
+	}
+	if code := login("192.0.2.1:1000", "guess"); code != 401 {
+		t.Errorf("one more guess = %d, want 401", code)
+	}
+	if code := login("192.0.2.1:1000", "guess"); code != 429 {
+		t.Errorf("guess before the next try is earned = %d, want 429", code)
+	}
+}
+
+func TestLoginLimiterForgetsIdle(t *testing.T) {
+	l := newLoginLimiter()
+	t0 := time.Unix(1_792_000_000, 0)
+	for i := range maxLoginAddrs {
+		l.fail(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), t0)
+	}
+	extra := netip.MustParseAddr("192.0.2.9")
+	l.fail(extra, t0)
+	if len(l.addrs) != maxLoginAddrs || l.addrs[extra] != nil {
+		t.Errorf("full limiter tracked a new address: %d addresses", len(l.addrs))
+	}
+	// Once the others have earned back their tries, they're forgotten.
+	l.fail(extra, t0.Add(loginRefill))
+	if len(l.addrs) != 1 || l.addrs[extra] == nil {
+		t.Errorf("idle addresses kept: %d addresses", len(l.addrs))
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	srv, _ := newTestServer(t, Config{})
+	for _, path := range []string{"/healthz", "/api/v1/hosts"} {
+		rec := do(t, srv.Handler(), "GET", path, nil, nil)
+		for k, want := range map[string]string{"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "X-Content-Type-Options": "nosniff"} {
+			if got := rec.Header().Get(k); got != want {
+				t.Errorf("%s: %s = %q, want %q", path, k, got, want)
+			}
+		}
+	}
+}
+
+func TestPlainPublicURL(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"":                          false,
+		"https://logs.example.com":  false,
+		"http://logs.example.com":   true,
+		"http://10.0.0.5:7070":      true,
+		"http://localhost:7070":     false,
+		"http://127.0.0.1:7070":     false,
+		"http://[::1]:7070":         false,
+		"http://camp.localhost:707": false,
+	} {
+		if got := plainPublicURL(raw); got != want {
+			t.Errorf("plainPublicURL(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func TestUIAuthFailsClosed(t *testing.T) {
 	// A config that never went through LoadConfig has no auth mode and no
 	// login. It must not fall open, and an empty login must not match.
@@ -203,6 +307,14 @@ func TestLoadConfigNeedsLogin(t *testing.T) {
 	os.WriteFile(path, []byte("api_keys: [k]\nui: {auth: off}\n"), 0o600)
 	if cfg, err := LoadConfig(path); err != nil || cfg.UI.Auth != "off" {
 		t.Errorf("ui.auth off: cfg.UI=%+v err=%v", cfg.UI, err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nui: {auth: off}\ntls_cert: cert.pem\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "tls_cert and tls_key") {
+		t.Errorf("tls_cert without tls_key: want an error, got %v", err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nui: {auth: off}\ntls_cert: cert.pem\ntls_key: key.pem\n"), 0o600)
+	if cfg, err := LoadConfig(path); err != nil || cfg.TLSKey != "key.pem" {
+		t.Errorf("tls_cert and tls_key: cfg.TLSKey=%q err=%v", cfg.TLSKey, err)
 	}
 
 	os.WriteFile(path, []byte("api_keys: [k]\n"), 0o600)
