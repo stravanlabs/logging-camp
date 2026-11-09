@@ -1,8 +1,11 @@
 package otlp
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +108,39 @@ func TestDecodeJSON(t *testing.T) {
 	}
 	if _, err := DecodeLogs([]byte(`{"resourceLogs":`), "application/json"); err == nil {
 		t.Error("bad JSON accepted")
+	}
+}
+
+// emptyRecords builds an ExportLogsServiceRequest holding n empty log
+// records: two bytes each, so a tiny request once decoded into gigabytes.
+func emptyRecords(n int) []byte {
+	msg := func(field byte, body []byte) []byte {
+		return append(binary.AppendUvarint([]byte{field<<3 | 2}, uint64(len(body))), body...)
+	}
+	scope := bytes.Repeat([]byte{2<<3 | 2, 0}, n) // LogRecord, empty
+	return msg(1, msg(2, scope))                  // ResourceLogs > ScopeLogs
+}
+
+func TestDecodeBudget(t *testing.T) {
+	// A small budget shows the limit; the real one is maxFields.
+	d := &decoder{left: 1000}
+	if _, err := d.decodeProto(emptyRecords(5000)); !errors.Is(err, ErrTooBig) {
+		t.Errorf("5000 empty records with a budget of 1000: err = %v, want ErrTooBig", err)
+	}
+	if rls, err := newDecoder().decodeProto(emptyRecords(5000)); err != nil || len(rls[0].scopes[0].records) != 5000 {
+		t.Errorf("5000 records with the real budget: err = %v", err)
+	}
+	if _, err := DecodeLogs(emptyRecords(maxFields+1), "application/x-protobuf"); !errors.Is(err, ErrTooBig) {
+		t.Errorf("maxFields+1 records: err = %v, want ErrTooBig", err)
+	}
+
+	// JSON is counted before it's decoded.
+	records := strings.Repeat("{},", maxJSONTokens/2) + "{}"
+	body := `{"resourceLogs":[{"scopeLogs":[{"logRecords":[` + records + `]}]}]}`
+	if _, err := DecodeLogs([]byte(body), "application/json"); !errors.Is(err, ErrTooBig) {
+		t.Errorf("json with too many tokens: err = %v, want ErrTooBig", err)
+	}
+	if _, err := DecodeLogs([]byte(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{}]}]}]}`), "application/json"); err != nil {
+		t.Errorf("small json: %v", err)
 	}
 }

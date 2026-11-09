@@ -44,9 +44,14 @@ func TestSavedSearches(t *testing.T) {
 		`{"name":"x","alert":{"op":"=","threshold":1,"window":"5m"}}`,
 		`{"name":"x","alert":{"op":">","threshold":1,"window":"5s"}}`,
 		`{"name":"x","alert":{"op":"<","threshold":0,"window":"5m"}}`,
+		// Huge globs once compiled into regexps too large for Go, and the
+		// alert loop crashed the server on every restart.
+		`{"name":"x","host":"` + strings.Repeat("*", 2_000_000) + `","alert":{"op":">","threshold":1,"window":"5m"}}`,
+		`{"name":"x","source":"` + strings.Repeat("a", 201) + `"}`,
+		`{"name":"x","q":"host:` + strings.Repeat("?", 201) + `"}`,
 	} {
 		if rec := do(t, h, "POST", "/api/v1/searches", strings.NewReader(bad), jsonHdr); rec.Code != 400 {
-			t.Errorf("%s = %d, want 400", bad, rec.Code)
+			t.Errorf("%.80s = %d, want 400", bad, rec.Code)
 		}
 	}
 

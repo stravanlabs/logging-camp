@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -152,5 +153,48 @@ func TestAutoStep(t *testing.T) {
 		if got := AutoStep(0, c.span); got != c.want {
 			t.Errorf("AutoStep(%d) = %d, want %d", c.span, got, c.want)
 		}
+	}
+}
+
+func TestSeriesLimits(t *testing.T) {
+	defer func(h, all int) { maxSeriesPerHost, maxSeries = h, all }(maxSeriesPerHost, maxSeries)
+	maxSeriesPerHost, maxSeries = 3, 5
+	s, path := openTemp(t)
+	now := time.Unix(1_700_000_000, 0)
+	points := func(prefix string, n int) []model.Point {
+		var out []model.Point
+		for i := range n {
+			out = append(out, model.Point{Metric: "m", Value: 1, Tags: map[string]string{"id": fmt.Sprint(prefix, i)}})
+		}
+		return out
+	}
+
+	// A host gets 3 series; points for more are rejected.
+	if n, err := s.Ingest(model.Payload{Host: "a", Points: points("x", 5)}, now); err != nil || n != 3 {
+		t.Errorf("host a: accepted %d (err %v), want 3", n, err)
+	}
+	// Existing series keep working.
+	if n, _ := s.Ingest(model.Payload{Host: "a", Points: points("x", 3)}, now.Add(time.Second)); n != 3 {
+		t.Errorf("host a again: accepted %d, want 3", n)
+	}
+	// The store as a whole stops at 5.
+	if n, _ := s.Ingest(model.Payload{Host: "b", Points: points("y", 3)}, now); n != 2 {
+		t.Errorf("host b: accepted %d, want 2", n)
+	}
+	// The counts survive a restart, and deleting a host frees its share.
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n, _ := s.Ingest(model.Payload{Host: "c", Points: points("z", 1)}, now); n != 0 {
+		t.Errorf("after reload, store full: accepted %d, want 0", n)
+	}
+	if err := s.DeleteHost("a"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.Ingest(model.Payload{Host: "c", Points: points("z", 3)}, now); n != 3 {
+		t.Errorf("after deleting a: accepted %d, want 3", n)
 	}
 }

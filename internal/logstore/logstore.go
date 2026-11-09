@@ -411,11 +411,11 @@ func (s *Store) Ingest(p model.LogPayload, now time.Time) (int, error) {
 		if err != nil {
 			return accepted, err
 		}
-		maxID, err := d.insert(p.Host, byDay[num])
+		maxID, stored, err := d.insert(p.Host, byDay[num])
 		if err != nil {
 			return accepted, err
 		}
-		accepted += len(byDay[num])
+		accepted += stored
 		if gid := num*idSpan + maxID; gid > s.head.Load() {
 			s.head.Store(gid)
 		}
@@ -423,26 +423,51 @@ func (s *Store) Ingest(p model.LogPayload, now time.Time) (int, error) {
 	return accepted, nil
 }
 
-func (d *day) insert(host string, lines []pendingLine) (int64, error) {
+// Each day's streams and field names live in memory, so without limits a
+// sender could make a new one for every line, with random sources, tags or
+// field names. Past maxStreamsPerDay, lines that would start a new stream
+// are rejected. Past maxFieldNamesPerDay, lines are still stored, but new
+// field names stop being offered as search suggestions.
+var (
+	maxStreamsPerDay    = 100_000
+	maxFieldNamesPerDay = 10_000
+)
+
+// knowsFieldName says whether the day already lists field name k.
+func (d *day) knowsFieldName(k string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	_, ok := d.fields[k]
+	return ok
+}
+
+// insert stores lines and returns the newest id and how many it stored.
+func (d *day) insert(host string, lines []pendingLine) (int64, int, error) {
+	d.mu.RLock()
+	streams, fieldNames := len(d.streams), len(d.fields)
+	d.mu.RUnlock()
+	newFields := 0
+	stored := 0
+
 	tx, err := d.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
 	insStream, err := tx.Prepare(`INSERT INTO streams (host, source, tags) VALUES (?, ?, ?)
 		ON CONFLICT (host, source, tags) DO UPDATE SET host = excluded.host RETURNING id`)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer insStream.Close()
 	insLine, err := tx.Prepare(`INSERT INTO lines (ts, stream, level, message, attrs, pattern) VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer insLine.Close()
 	insFTS, err := tx.Prepare(`INSERT INTO lines_fts (rowid, message, attrs) VALUES (?, ?, ?)`)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer insFTS.Close()
 	fieldCounts := map[string]int{}
@@ -456,36 +481,46 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 			st = created[l.key]
 		}
 		if st == nil {
+			if streams+len(created) >= maxStreamsPerDay {
+				continue
+			}
 			st = &Stream{Host: host, Source: l.source, Tags: l.tags, key: l.key}
 			if err := insStream.QueryRow(host, l.source, l.tagStr).Scan(&st.ID); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 			created[l.key] = st
 		}
 		res, err := insLine.Exec(l.ts, st.ID, l.level, l.msg, l.attrs, l.pattern)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		id, _ := res.LastInsertId()
 		if _, err := insFTS.Exec(id, l.msg, l.attrs); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		for _, k := range l.keys {
+			if _, ok := fieldCounts[k]; !ok && !d.knowsFieldName(k) {
+				if fieldNames+newFields >= maxFieldNamesPerDay {
+					continue
+				}
+				newFields++
+			}
 			fieldCounts[k]++
 		}
+		stored++
 		groups.add(l.pattern, l.template, l.ts)
 		maxID = max(maxID, id)
 	}
 	if err := groups.save(tx); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	for k, n := range fieldCounts {
 		if _, err := tx.Exec(`INSERT INTO fields (key, lines) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET lines = lines + excluded.lines`, k, n); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	d.mu.Lock()
 	for k, st := range created {
@@ -496,7 +531,7 @@ func (d *day) insert(host string, lines []pendingLine) (int64, error) {
 		d.fields[k] += n
 	}
 	d.mu.Unlock()
-	return maxID, nil
+	return maxID, stored, nil
 }
 
 func cleanSource(s string) string {
@@ -579,10 +614,23 @@ func (q Query) streams() streamFilter {
 
 func (f streamFilter) any() bool { return len(f.hosts) > 0 || len(f.sources) > 0 || len(f.tags) > 0 }
 
-// glob compiles a pattern; nil means "match everything".
+// maxGlob is the longest host, source or value pattern a search may use.
+// Much longer ones would make huge regular expressions.
+const maxGlob = 200
+
+// matchNothing stands in for a pattern that can't be compiled: "a" followed
+// by the start of the text never matches.
+var matchNothing = regexp.MustCompile(`a^`)
+
+// glob compiles a pattern; nil means "match everything". It never panics: a
+// pattern that won't compile matches nothing. compile refuses long patterns
+// first, so users see an error rather than an empty result.
 func glob(p string) *regexp.Regexp {
 	if p == "" || p == "*" {
 		return nil
+	}
+	if len(p) > maxGlob {
+		return matchNothing
 	}
 	var b strings.Builder
 	b.WriteString("^")
@@ -597,7 +645,11 @@ func glob(p string) *regexp.Regexp {
 		}
 	}
 	b.WriteString("$")
-	return regexp.MustCompile(b.String())
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return matchNothing
+	}
+	return re
 }
 
 // globAny matches any of several globs; nil when one of them is "*".
@@ -613,7 +665,11 @@ func globAny(globs []string) *regexp.Regexp {
 	if len(alts) == 0 {
 		return nil
 	}
-	return regexp.MustCompile(strings.Join(alts, "|"))
+	re, err := regexp.Compile(strings.Join(alts, "|"))
+	if err != nil {
+		return matchNothing
+	}
+	return re
 }
 
 func (f streamFilter) match(st *Stream) bool {

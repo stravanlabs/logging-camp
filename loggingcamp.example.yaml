@@ -36,6 +36,11 @@ ui:
   username: admin
   password: ${LOGGINGCAMP_UI_PASSWORD}
 
+# Uptime checks can never reach cloud metadata services or other link-local
+# addresses. Turn private off to block private and loopback addresses too.
+checks:
+  private: on             # on or off
+
 alerts:
   slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
   # Each URL gets every alert as JSON, as it fires and as it resolves.

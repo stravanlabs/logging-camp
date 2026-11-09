@@ -60,12 +60,13 @@ Run exactly one server per database, because SQLite has a single writer. One sma
 
 Copy `loggingcamp.example.yaml` to `loggingcamp.yaml`, then run `loggingcamp server --config loggingcamp.yaml`. Every option is commented in the example. The main ones:
 
-- `api_keys` lists the keys agents may use. `LOGGINGCAMP_API_KEY` is also accepted. The server refuses to start without a key.
+- `api_keys` lists the keys agents and apps use to send data. `LOGGINGCAMP_API_KEY` is also accepted. The server refuses to start without a key. A key can only send data in. It can't read data or change settings, because a copy sits on every host.
 - `retention` sets how long points are kept. The default is 7 days. Hosts that stay silent longer than this are forgotten.
 - `logs.retention` sets how long log lines are kept. It defaults to `retention`. `logs.max_size`, such as `20GB`, caps disk use by deleting the oldest days first.
 - `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
+- `checks.private` lets uptime checks reach private and loopback addresses. It is `on` by default. Set it to `off` if people you don't fully trust can add checks.
 - `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
-- `ui.username` and `ui.password` set the login for the dashboard and read API. The server refuses to start without them. `LOGGINGCAMP_UI_USERNAME` and `LOGGINGCAMP_UI_PASSWORD` also work. If a VPN or a login proxy already protects the server, set `ui.auth: off` instead. API keys also work on the read API.
+- `ui.username` and `ui.password` set the login for the dashboard and read API. The server refuses to start without them. `LOGGINGCAMP_UI_USERNAME` and `LOGGINGCAMP_UI_PASSWORD` also work. If a VPN or a login proxy already protects the server, set `ui.auth: off` instead. Scripts that read data or change settings use this login too, such as `curl -u admin:…`.
 - Put HTTPS in front of the server, such as a reverse proxy, because the browser sends the dashboard password with every request.
 - `alerts.rules` control alerting, and `alerts.slack_webhook` and `alerts.webhooks` say where alerts go. See [Alerts](#alerts). A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
 - A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
@@ -254,7 +255,7 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"
 ```
 
-Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. From an OpenTelemetry Collector or Grafana Alloy, add an `otlphttp` exporter with the server's URL and the same header. The paths also work under `/otlp`, such as `/otlp/v1/logs`.
+Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. One request may hold up to 500,000 protobuf fields, or about 10,000 typical log records, which is more than OpenTelemetry's default batches. The server reads 4 requests at a time. Others wait up to 10 seconds, then get a "busy" answer that senders retry. From an OpenTelemetry Collector or Grafana Alloy, add an `otlphttp` exporter with the server's URL and the same header. The paths also work under `/otlp`, such as `/otlp/v1/logs`.
 
 For logs, the host comes from `host.name` or the Kubernetes node name, and is `otlp` when neither is set. The source is `service.name`. The service, its version, its environment and the Kubernetes namespace, pod and container become tags. Record attributes, trace IDs and span IDs are kept as attributes.
 
@@ -302,9 +303,11 @@ Add a check from the page, or with the API. A check needs a name and a URL:
 
 Checks run from the server every 30 seconds to 15 minutes, and time out after 10 seconds. Two failures in a row fire the built-in **Check failing** alert. An HTTPS certificate that ends within 14 days fires **Certificate expiring**. Results are kept as long as metrics.
 
+Checks can't reach cloud metadata services, such as `169.254.169.254`, or other link-local addresses, even through a redirect. Those services hand out cloud credentials, and no real check needs them. Private and loopback addresses work, so you can check internal services. Set `checks.private: off` to block those too. Checks connect directly, not through `HTTP_PROXY`.
+
 ```sh
 curl -X POST https://loggingcamp.internal/api/v1/checks \
-  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
+  -u "admin:$LOGGINGCAMP_UI_PASSWORD" \
   -H "Content-Type: application/json" \
   -d '{"name":"Shop","url":"https://shop.example/health","every":60,"contains":"ok"}'
 ```
@@ -329,7 +332,7 @@ A webhook gets a body like this:
 
 ## API
 
-All read endpoints accept the UI basic auth or an API key.
+Endpoints that read data or change settings need the dashboard login, sent as HTTP basic auth. Endpoints that send data in need an API key instead.
 
 | Endpoint | What it returns |
 |---|---|

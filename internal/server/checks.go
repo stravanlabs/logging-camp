@@ -9,10 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/stravan-labs/logging-camp/internal/store"
@@ -36,6 +39,7 @@ type Checker struct {
 	log    *slog.Logger
 	now    func() time.Time
 	client *http.Client
+	dialer *net.Dialer
 
 	mu    sync.Mutex
 	state map[int64]*checkState
@@ -56,15 +60,71 @@ type CheckStatus struct {
 	Fails int
 }
 
-func NewChecker(st *store.Store, log *slog.Logger) *Checker {
+// NewChecker makes a Checker. allowPrivate lets checks reach private and
+// loopback addresses, such as tcp://db:5432; a hosted service turns it off.
+func NewChecker(st *store.Store, log *slog.Logger, allowPrivate bool) *Checker {
+	dialer := checkDialer(allowPrivate)
 	return &Checker{
 		store: st, log: log, now: time.Now, state: map[int64]*checkState{},
+		dialer: dialer,
 		client: &http.Client{Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
+			// No proxy: a proxy would connect for us, out of checkDialer's sight.
+			DialContext:         dialer.DialContext,
 			DisableKeepAlives:   true, // each run makes a fresh connection, as a visitor would
 			TLSHandshakeTimeout: checkTimeout,
 		}},
 	}
+}
+
+// checkDialer refuses addresses that checks must not reach. It looks at the
+// address after DNS lookup, on every connection, so redirects and DNS
+// tricks can't get around it.
+func checkDialer(allowPrivate bool) *net.Dialer {
+	return &net.Dialer{Control: func(network, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return fmt.Errorf("blocked %s, because it isn't an IP address", host)
+		}
+		if why := blockedAddr(ip, allowPrivate); why != "" {
+			return fmt.Errorf("blocked %s, because it's %s", ip.Unmap(), why)
+		}
+		return nil
+	}}
+}
+
+var (
+	// Cloud metadata services hand out credentials. Most sit on link-local
+	// 169.254.169.254, which blockedAddr covers; these don't.
+	metadataAddrs = []netip.Addr{
+		netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
+		netip.MustParseAddr("fd00:ec2::254"),   // AWS over IPv6
+	}
+	sharedAddrs = netip.MustParsePrefix("100.64.0.0/10") // carrier-grade NAT
+	nat64Addrs  = netip.MustParsePrefix("64:ff9b::/96")  // IPv4 inside IPv6
+)
+
+// blockedAddr says why checks may not reach ip, or "" when they may.
+func blockedAddr(ip netip.Addr, allowPrivate bool) string {
+	ip = ip.Unmap()
+	if nat64Addrs.Contains(ip) {
+		b := ip.As16()
+		ip = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	switch {
+	case ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast():
+		return "a link-local address, which is where cloud metadata services live"
+	case slices.Contains(metadataAddrs, ip):
+		return "a cloud metadata service"
+	case ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast():
+		return "not the address of a single host"
+	case !allowPrivate && (ip.IsLoopback() || ip.IsPrivate() || sharedAddrs.Contains(ip)):
+		return "a private address, and checks.private is off"
+	}
+	return ""
 }
 
 func signature(c store.Check) string {
@@ -80,7 +140,7 @@ func (c *Checker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.tick(ctx, slots)
+			safely(c.log, "uptime checks", func() { c.tick(ctx, slots) })
 		}
 	}
 }
@@ -113,7 +173,11 @@ func (c *Checker) tick(ctx context.Context, slots chan struct{}) {
 		st.running, st.ran = true, now
 		go func() {
 			slots <- struct{}{}
-			r := c.run(ctx, ch)
+			var r store.CheckResult
+			safely(c.log, "uptime check "+ch.Name, func() { r = c.run(ctx, ch) })
+			if r.Ts == 0 {
+				r = store.CheckResult{Ts: c.now().Unix(), Error: "the check crashed; see the server log"}
+			}
 			<-slots
 			c.mu.Lock()
 			current := c.state[ch.ID] == st // not edited or deleted meanwhile
@@ -172,8 +236,7 @@ func (c *Checker) run(ctx context.Context, ch store.Check) store.CheckResult {
 		return r
 	}
 	if u.Scheme == "tcp" {
-		var d net.Dialer
-		conn, err := d.DialContext(ctx, "tcp", u.Host)
+		conn, err := c.dialer.DialContext(ctx, "tcp", u.Host)
 		r.Ms = took()
 		if err != nil {
 			r.Error = checkError(err)

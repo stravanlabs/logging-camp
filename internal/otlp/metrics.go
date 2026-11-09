@@ -106,7 +106,7 @@ func (c *MetricConverter) DecodeMetrics(body []byte, contentType string, now tim
 	if strings.Contains(contentType, "json") {
 		rms, err = decodeMetricsJSON(body)
 	} else {
-		rms, err = decodeMetricsProto(body)
+		rms, err = newDecoder().decodeMetricsProto(body)
 	}
 	if err != nil {
 		return nil, err
@@ -447,28 +447,28 @@ func pointTags(base map[string]string, attrs map[string]any) map[string]string {
 
 // ---------- protobuf ----------
 
-func decodeMetricsProto(b []byte) ([]resourceMetrics, error) {
+func (d *decoder) decodeMetricsProto(b []byte) ([]resourceMetrics, error) {
 	var out []resourceMetrics
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		if num != 1 || wire != 2 {
 			return nil
 		}
 		rm := resourceMetrics{attrs: map[string]any{}}
-		err := fields(data, func(num, wire int, _ uint64, data []byte) error {
+		err := d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 			switch {
 			case num == 1 && wire == 2: // Resource
-				return fields(data, func(num, wire int, _ uint64, data []byte) error {
+				return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 					if num == 1 && wire == 2 {
-						return protoKV(data, rm.attrs, 0)
+						return d.protoKV(data, rm.attrs, 0)
 					}
 					return nil
 				})
 			case num == 2 && wire == 2: // ScopeMetrics
-				return fields(data, func(num, wire int, _ uint64, data []byte) error {
+				return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 					if num != 2 || wire != 2 {
 						return nil
 					}
-					m, err := protoMetric(data)
+					m, err := d.protoMetric(data)
 					rm.metrics = append(rm.metrics, m)
 					return err
 				})
@@ -481,9 +481,9 @@ func decodeMetricsProto(b []byte) ([]resourceMetrics, error) {
 	return out, err
 }
 
-func protoMetric(b []byte) (metric, error) {
+func (d *decoder) protoMetric(b []byte) (metric, error) {
 	var m metric
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		switch num {
 		case 1:
 			m.name = string(data)
@@ -491,10 +491,10 @@ func protoMetric(b []byte) (metric, error) {
 			m.unit = string(data)
 		case 5, 7, 9, 10, 11:
 			m.kind = map[int]int{5: kindGauge, 7: kindSum, 9: kindHistogram, 10: kindExpHistogram, 11: kindSummary}[num]
-			return fields(data, func(f, wire int, n uint64, data []byte) error {
+			return d.fields(data, func(f, wire int, n uint64, data []byte) error {
 				switch {
 				case f == 1 && wire == 2:
-					dp, err := protoPoint(m.kind, data)
+					dp, err := d.protoPoint(m.kind, data)
 					m.points = append(m.points, dp)
 					return err
 				case f == 2 && wire == 0:
@@ -510,16 +510,16 @@ func protoMetric(b []byte) (metric, error) {
 	return m, err
 }
 
-func protoPoint(kind int, b []byte) (dataPoint, error) {
+func (d *decoder) protoPoint(kind int, b []byte) (dataPoint, error) {
 	dp := dataPoint{attrs: map[string]any{}}
 	var counts []uint64
 	var bounds []float64
 	// Field numbers differ between the point types.
 	attrsField := map[int]int{kindGauge: 7, kindSum: 7, kindHistogram: 9, kindExpHistogram: 1, kindSummary: 7}[kind]
-	err := fields(b, func(num, wire int, n uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, n uint64, data []byte) error {
 		switch {
 		case num == attrsField && wire == 2:
-			return protoKV(data, dp.attrs, 0)
+			return d.protoKV(data, dp.attrs, 0)
 		case num == 2:
 			dp.start = n
 		case num == 3:
@@ -563,7 +563,7 @@ func protoPoint(kind int, b []byte) (dataPoint, error) {
 			case 8, 9:
 				var off int32
 				var cs []uint64
-				err := fields(data, func(f, wire int, n uint64, data []byte) error {
+				err := d.fields(data, func(f, wire int, n uint64, data []byte) error {
 					switch {
 					case f == 1:
 						off = unzigzag(n)
@@ -599,7 +599,7 @@ func protoPoint(kind int, b []byte) (dataPoint, error) {
 				dp.sum = math.Float64frombits(n)
 			case 6:
 				var qv [2]float64
-				err := fields(data, func(f, _ int, n uint64, _ []byte) error {
+				err := d.fields(data, func(f, _ int, n uint64, _ []byte) error {
 					if f == 1 || f == 2 {
 						qv[f-1] = math.Float64frombits(n)
 					}
@@ -696,6 +696,9 @@ type jsonExp struct {
 }
 
 func decodeMetricsJSON(b []byte) ([]resourceMetrics, error) {
+	if err := checkJSONSize(b); err != nil {
+		return nil, err
+	}
 	var req jsonMetricsRequest
 	if err := json.Unmarshal(b, &req); err != nil {
 		return nil, errors.Join(ErrBad, err)

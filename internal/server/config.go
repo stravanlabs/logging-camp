@@ -29,6 +29,15 @@ type Config struct {
 	Alerts    AlertConfig  `yaml:"alerts"`
 	Logs      LogsConfig   `yaml:"logs"`
 	Traces    TracesConfig `yaml:"traces"`
+	Checks    ChecksConfig `yaml:"checks"`
+}
+
+// ChecksConfig controls uptime checks. Private is "on" (the default), which
+// lets checks reach private and loopback addresses such as tcp://db:5432, or
+// "off", which a hosted service needs. Cloud metadata services and other
+// link-local addresses are always blocked.
+type ChecksConfig struct {
+	Private string `yaml:"private"`
 }
 
 // LogsConfig controls log storage: one SQLite file per day in Dir.
@@ -276,6 +285,9 @@ func (c Config) validate() error {
 	}
 	if len(keys) == 0 {
 		return errors.New("no API keys: set api_keys in the config file or LOGGINGCAMP_API_KEY")
+	}
+	if p := c.Checks.Private; p != "" && p != "on" && p != "off" {
+		return fmt.Errorf("checks.private: %q is not on or off", p)
 	}
 	switch c.UI.Auth {
 	case "password":

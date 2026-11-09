@@ -5,11 +5,13 @@
 package otlp
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -49,7 +51,7 @@ func DecodeLogs(body []byte, contentType string) ([]model.LogPayload, error) {
 	if strings.Contains(contentType, "json") {
 		rls, err = decodeJSON(body)
 	} else {
-		rls, err = decodeProto(body)
+		rls, err = newDecoder().decodeProto(body)
 	}
 	if err != nil {
 		return nil, err
@@ -214,10 +216,32 @@ func flatten(out map[string]string, prefix string, attrs map[string]any) {
 
 // ---------- protobuf ----------
 
+// A request may hold at most this many protobuf fields, or this many JSON
+// tokens. Each one can cost an allocation, so without a limit a tiny
+// gzipped request of millions of empty records used gigabytes of memory.
+// At the limit a request takes about 200 MB. OpenTelemetry senders batch
+// 512 to 8192 records by default, and 8192 typical records are about 380k
+// fields.
+const (
+	maxFields     = 500_000
+	maxJSONTokens = 1_000_000
+)
+
+// ErrTooBig means a request holds too many items to decode safely.
+var ErrTooBig = errors.New("too many items in one OTLP request; send smaller batches")
+
+// decoder reads one protobuf request and counts the fields it visits.
+type decoder struct{ left int }
+
+func newDecoder() *decoder { return &decoder{left: maxFields} }
+
 // field calls fn for each field of a protobuf message. For varint and
 // fixed-width fields n holds the value; for length-delimited ones, data.
-func fields(b []byte, fn func(num, wire int, n uint64, data []byte) error) error {
+func (d *decoder) fields(b []byte, fn func(num, wire int, n uint64, data []byte) error) error {
 	for len(b) > 0 {
+		if d.left--; d.left < 0 {
+			return ErrTooBig
+		}
 		tag, k := binary.Uvarint(b)
 		if k <= 0 {
 			return ErrBad
@@ -258,24 +282,24 @@ func fields(b []byte, fn func(num, wire int, n uint64, data []byte) error) error
 	return nil
 }
 
-func decodeProto(b []byte) ([]resourceLogs, error) {
+func (d *decoder) decodeProto(b []byte) ([]resourceLogs, error) {
 	var out []resourceLogs
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		if num != 1 || wire != 2 {
 			return nil
 		}
 		rl := resourceLogs{attrs: map[string]any{}}
-		err := fields(data, func(num, wire int, _ uint64, data []byte) error {
+		err := d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 			switch {
 			case num == 1 && wire == 2: // Resource
-				return fields(data, func(num, wire int, _ uint64, data []byte) error {
+				return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 					if num == 1 && wire == 2 {
-						return protoKV(data, rl.attrs, 0)
+						return d.protoKV(data, rl.attrs, 0)
 					}
 					return nil
 				})
 			case num == 2 && wire == 2: // ScopeLogs
-				sc, err := protoScope(data)
+				sc, err := d.protoScope(data)
 				rl.scopes = append(rl.scopes, sc)
 				return err
 			}
@@ -287,19 +311,19 @@ func decodeProto(b []byte) ([]resourceLogs, error) {
 	return out, err
 }
 
-func protoScope(b []byte) (scopeLogs, error) {
+func (d *decoder) protoScope(b []byte) (scopeLogs, error) {
 	var sc scopeLogs
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		switch {
 		case num == 1 && wire == 2: // InstrumentationScope
-			return fields(data, func(num, wire int, _ uint64, data []byte) error {
+			return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 				if num == 1 && wire == 2 {
 					sc.name = string(data)
 				}
 				return nil
 			})
 		case num == 2 && wire == 2: // LogRecord
-			r, err := protoRecord(data)
+			r, err := d.protoRecord(data)
 			sc.records = append(sc.records, r)
 			return err
 		}
@@ -308,9 +332,9 @@ func protoScope(b []byte) (scopeLogs, error) {
 	return sc, err
 }
 
-func protoRecord(b []byte) (record, error) {
+func (d *decoder) protoRecord(b []byte) (record, error) {
 	r := record{attrs: map[string]any{}}
-	err := fields(b, func(num, wire int, n uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, n uint64, data []byte) error {
 		var err error
 		switch num {
 		case 1:
@@ -322,9 +346,9 @@ func protoRecord(b []byte) (record, error) {
 		case 3:
 			r.severityText = string(data)
 		case 5:
-			r.body, err = protoAny(data, 0)
+			r.body, err = d.protoAny(data, 0)
 		case 6:
-			err = protoKV(data, r.attrs, 0)
+			err = d.protoKV(data, r.attrs, 0)
 		case 9:
 			r.traceID = hex.EncodeToString(data)
 		case 10:
@@ -339,16 +363,16 @@ func protoRecord(b []byte) (record, error) {
 
 const maxDepth = 16
 
-func protoKV(b []byte, into map[string]any, depth int) error {
+func (d *decoder) protoKV(b []byte, into map[string]any, depth int) error {
 	var key string
 	var val any
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		var err error
 		switch {
 		case num == 1 && wire == 2:
 			key = string(data)
 		case num == 2 && wire == 2:
-			val, err = protoAny(data, depth+1)
+			val, err = d.protoAny(data, depth+1)
 		}
 		return err
 	})
@@ -358,12 +382,12 @@ func protoKV(b []byte, into map[string]any, depth int) error {
 	return err
 }
 
-func protoAny(b []byte, depth int) (any, error) {
+func (d *decoder) protoAny(b []byte, depth int) (any, error) {
 	if depth > maxDepth {
 		return nil, ErrBad
 	}
 	var v any
-	err := fields(b, func(num, wire int, n uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, n uint64, data []byte) error {
 		switch num {
 		case 1:
 			v = string(data)
@@ -375,11 +399,11 @@ func protoAny(b []byte, depth int) (any, error) {
 			v = math.Float64frombits(n)
 		case 5: // ArrayValue
 			var arr []any
-			err := fields(data, func(num, wire int, _ uint64, data []byte) error {
+			err := d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 				if num != 1 || wire != 2 {
 					return nil
 				}
-				x, err := protoAny(data, depth+1)
+				x, err := d.protoAny(data, depth+1)
 				arr = append(arr, x)
 				return err
 			})
@@ -387,9 +411,9 @@ func protoAny(b []byte, depth int) (any, error) {
 			return err
 		case 6: // KeyValueList
 			m := map[string]any{}
-			err := fields(data, func(num, wire int, _ uint64, data []byte) error {
+			err := d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 				if num == 1 && wire == 2 {
-					return protoKV(data, m, depth+1)
+					return d.protoKV(data, m, depth+1)
 				}
 				return nil
 			})
@@ -508,7 +532,27 @@ func (f *flexInt) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// checkJSONSize refuses a JSON body with more than maxJSONTokens tokens,
+// before json.Unmarshal builds all of it in memory. Counting tokens keeps
+// little in memory at once.
+func checkJSONSize(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for n := 0; ; n++ {
+		if n > maxJSONTokens {
+			return ErrTooBig
+		}
+		if _, err := dec.Token(); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return ErrBad
+		}
+	}
+}
+
 func decodeJSON(b []byte) ([]resourceLogs, error) {
+	if err := checkJSONSize(b); err != nil {
+		return nil, err
+	}
 	var req jsonRequest
 	if err := json.Unmarshal(b, &req); err != nil {
 		return nil, errors.Join(ErrBad, err)

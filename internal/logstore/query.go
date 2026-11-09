@@ -66,6 +66,9 @@ type compiled struct {
 // compile reads the search text. Callers hold s.mu, since telling fields
 // from text looks at which fields the stored days have.
 func (s *Store) compile(q Query) (compiled, error) {
+	if len(q.Host) > maxGlob || len(q.Source) > maxGlob {
+		return compiled{}, fmt.Errorf("%w: host and source can be up to %d characters", ErrInvalid, maxGlob)
+	}
 	c := compiled{sf: q.streams()}
 	var levels []string
 	var notLevels []string
@@ -77,6 +80,11 @@ func (s *Store) compile(q Query) (compiled, error) {
 			continue
 		}
 		key, val := m[1], unquote(m[2])
+		for _, v := range splitValues(m[2]) {
+			if len(v) > maxGlob {
+				return c, fmt.Errorf("%w: %s: values can be up to %d characters", ErrInvalid, key, maxGlob)
+			}
+		}
 		switch {
 		case key == "host" || key == "source":
 			g := globAny(splitValues(m[2]))

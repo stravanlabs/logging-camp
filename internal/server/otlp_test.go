@@ -104,3 +104,27 @@ func TestOTLPTraces(t *testing.T) {
 		}
 	}
 }
+
+func TestOTLPConcurrencyLimit(t *testing.T) {
+	defer func(d time.Duration) { otlpWait = d }(otlpWait)
+	otlpWait = 20 * time.Millisecond
+	srv, _ := newTestServer(t, Config{})
+	h := srv.Handler()
+	key := map[string]string{"Authorization": "Bearer secret", "Content-Type": "application/json"}
+	empty := `{"resourceLogs":[]}`
+
+	for range maxOTLPAtOnce { // every slot busy
+		srv.otlpSlots <- struct{}{}
+	}
+	rec := do(t, h, "POST", "/v1/logs", strings.NewReader(empty), key)
+	if rec.Code != 503 || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("all slots busy = %d, want 503 with Retry-After", rec.Code)
+	}
+	<-srv.otlpSlots // one frees up
+	if rec := do(t, h, "POST", "/v1/logs", strings.NewReader(empty), key); rec.Code != 200 {
+		t.Errorf("a free slot = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if len(srv.otlpSlots) != maxOTLPAtOnce-1 {
+		t.Errorf("the request should give its slot back; %d busy", len(srv.otlpSlots))
+	}
+}

@@ -8,10 +8,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +40,33 @@ type Server struct {
 	web     fs.FS
 	version string
 	now     func() time.Time
+	// otlpSlots holds one token per OTLP request being read and decoded.
+	otlpSlots chan struct{}
+}
+
+// maxOTLPAtOnce caps how many OTLP requests are read and decoded at once.
+// Each can take up to about 200 MB, so this bounds the total.
+const maxOTLPAtOnce = 4
+
+// otlpWait is how long an OTLP request waits for a slot.
+var otlpWait = 10 * time.Second
+
+// limitOTLP makes an OTLP request wait for a free slot. After otlpWait it
+// answers 503, which OpenTelemetry senders retry later.
+func (s *Server) limitOTLP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wait := time.NewTimer(otlpWait)
+		defer wait.Stop()
+		select {
+		case s.otlpSlots <- struct{}{}:
+			defer func() { <-s.otlpSlots }()
+			next.ServeHTTP(w, r)
+		case <-wait.C:
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusServiceUnavailable, "busy; retry shortly")
+		case <-r.Context().Done():
+		}
+	})
 }
 
 func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.Store, web fs.FS, version string, log *slog.Logger) *Server {
@@ -47,12 +76,14 @@ func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.S
 		logs:    logs,
 		traces:  traces,
 		alerter: NewAlerter(cfg.Alerts, cfg.PublicURL, st, logs, log),
-		checker: NewChecker(st, log),
+		checker: NewChecker(st, log, cfg.Checks.Private != "off"),
 		metrics: otlp.NewMetricConverter(),
 		log:     log,
 		web:     web,
 		version: version,
 		now:     time.Now,
+
+		otlpSlots: make(chan struct{}, maxOTLPAtOnce),
 	}
 	s.alerter.checks = s.checker.Statuses
 	return s
@@ -92,6 +123,18 @@ func (s *Server) Run(ctx context.Context) error {
 
 // pruneLoop drops old points hourly, and old log days every ten minutes
 // so a size cap catches up quickly when logs get busy.
+// safely runs f and logs a panic instead of letting it end the server. The
+// background loops use it: one bad saved search or check must not take the
+// whole server down, again after every restart.
+func safely(log *slog.Logger, what string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("recovered from a crash", "in", what, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		}
+	}()
+	f()
+}
+
 func (s *Server) pruneLoop(ctx context.Context) {
 	prunePoints := func() {
 		cutoff := s.now().Add(-s.cfg.Retention).Unix()
@@ -116,8 +159,8 @@ func (s *Server) pruneLoop(ctx context.Context) {
 			s.log.Info("deleted old trace files", "files", removed)
 		}
 	}
-	prunePoints()
-	pruneLogs()
+	safely(s.log, "pruning", prunePoints)
+	safely(s.log, "pruning", pruneLogs)
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
 	for i := 1; ; i++ {
@@ -125,9 +168,9 @@ func (s *Server) pruneLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pruneLogs()
+			safely(s.log, "pruning", pruneLogs)
 			if i%6 == 0 {
-				prunePoints()
+				safely(s.log, "pruning", prunePoints)
 			}
 		}
 	}
@@ -139,12 +182,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/ingest", s.requireKey(http.HandlerFunc(s.handleIngest)))
 	mux.Handle("POST /api/v1/logs", s.requireKey(http.HandlerFunc(s.handleLogIngest)))
 	// OpenTelemetry SDKs append /v1/logs to the endpoint they're given.
-	mux.Handle("POST /v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
-	mux.Handle("POST /otlp/v1/logs", s.requireKey(http.HandlerFunc(s.handleOTLPLogs)))
-	mux.Handle("POST /v1/metrics", s.requireKey(http.HandlerFunc(s.handleOTLPMetrics)))
-	mux.Handle("POST /otlp/v1/metrics", s.requireKey(http.HandlerFunc(s.handleOTLPMetrics)))
-	mux.Handle("POST /v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
-	mux.Handle("POST /otlp/v1/traces", s.requireKey(http.HandlerFunc(s.handleOTLPTraces)))
+	mux.Handle("POST /v1/logs", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPLogs))))
+	mux.Handle("POST /otlp/v1/logs", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPLogs))))
+	mux.Handle("POST /v1/metrics", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPMetrics))))
+	mux.Handle("POST /otlp/v1/metrics", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPMetrics))))
+	mux.Handle("POST /v1/traces", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPTraces))))
+	mux.Handle("POST /otlp/v1/traces", s.requireKey(s.limitOTLP(http.HandlerFunc(s.handleOTLPTraces))))
 	mux.Handle("POST /api/v1/events", s.requireKey(http.HandlerFunc(s.handleAddEvent)))
 
 	read := http.NewServeMux()
@@ -219,9 +262,9 @@ func (s *Server) requireKey(next http.Handler) http.Handler {
 	})
 }
 
-// requireUI asks for the dashboard login unless ui.auth is off. An API key
-// also works, so scripts can use the read API without the UI password. A
-// missing login fails closed: only API keys get in.
+// requireUI asks for the dashboard login unless ui.auth is off. API keys
+// don't work here: they sit on every agent and in apps' OTLP settings, so
+// they may only send data in. A missing login fails closed.
 func (s *Server) requireUI(next http.Handler) http.Handler {
 	if s.cfg.UI.Auth == "off" {
 		return next
@@ -230,10 +273,6 @@ func (s *Server) requireUI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
 		if ok && len(user) > 0 && len(pass) > 0 && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if s.validKey(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

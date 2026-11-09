@@ -50,7 +50,7 @@ func TestMovePatterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	srv := New(Config{APIKeys: []string{"secret"}}, st, logs, nil, nil, "test", quiet)
+	srv := New(Config{APIKeys: []string{"secret"}, UI: UIConfig{Auth: "off"}}, st, logs, nil, nil, "test", quiet)
 	srv.now = func() time.Time { return now }
 
 	for _, ss := range []store.SavedSearch{

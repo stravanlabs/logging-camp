@@ -1,6 +1,8 @@
 package logstore
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,4 +231,60 @@ func containsInOrder(s string, parts []string) bool {
 		s = s[i+len(p):]
 	}
 	return true
+}
+
+func TestGlobNeverPanics(t *testing.T) {
+	// Long patterns once panicked in regexp.MustCompile. Now they match
+	// nothing, and compile refuses them with an error.
+	for _, p := range []string{strings.Repeat("*", 2_000_000), strings.Repeat("?", maxGlob+1)} {
+		if re := glob(p); re == nil || re.MatchString("web-1") {
+			t.Errorf("glob of %d chars should match nothing", len(p))
+		}
+		if re := globAny([]string{p}); re == nil || re.MatchString("web-1") {
+			t.Errorf("globAny of %d chars should match nothing", len(p))
+		}
+		if re := globAny([]string{"web-*", p}); re == nil || !re.MatchString("web-1") {
+			t.Errorf("globAny should still match through its other patterns")
+		}
+	}
+	s := open(t, t.TempDir())
+	for _, q := range []Query{{Host: strings.Repeat("*", maxGlob+1)}, {Source: strings.Repeat("a", maxGlob+1)}, {Text: "source:" + strings.Repeat("x", maxGlob+1)}} {
+		if err := s.Check(q); !errors.Is(err, ErrInvalid) {
+			t.Errorf("long pattern: err = %v, want ErrInvalid", err)
+		}
+	}
+	if err := s.Check(Query{Host: "web-*", Text: "source:nginx*"}); err != nil {
+		t.Errorf("normal pattern: %v", err)
+	}
+}
+
+func TestStreamAndFieldLimits(t *testing.T) {
+	defer func(st, f int) { maxStreamsPerDay, maxFieldNamesPerDay = st, f }(maxStreamsPerDay, maxFieldNamesPerDay)
+	maxStreamsPerDay, maxFieldNamesPerDay = 3, 2
+	s := open(t, t.TempDir())
+	var lines []model.LogLine
+	for i := range 5 {
+		lines = append(lines, model.LogLine{Ts: ms(noon), Source: fmt.Sprintf("app-%d", i), Message: "hello",
+			Attrs: map[string]string{fmt.Sprintf("f%d", i): "x"}})
+	}
+	n, err := s.Ingest(model.LogPayload{Host: "web-1", Lines: lines}, noon)
+	if err != nil || n != 3 {
+		t.Fatalf("5 new streams with room for 3: accepted %d (err %v), want 3", n, err)
+	}
+	// An existing stream still takes lines, and a known field still counts.
+	n, err = s.Ingest(model.LogPayload{Host: "web-1", Lines: []model.LogLine{
+		{Ts: ms(noon), Source: "app-0", Message: "again", Attrs: map[string]string{"f0": "y", "f9": "z"}},
+	}}, noon)
+	if err != nil || n != 1 {
+		t.Fatalf("existing stream: accepted %d (err %v), want 1", n, err)
+	}
+	d, err := s.getDay(ms(noon)/dayMs, false)
+	if err != nil || d == nil {
+		t.Fatal(d, err)
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if len(d.fields) != 2 || d.fields["f0"] != 2 || d.fields["f1"] != 1 {
+		t.Errorf("fields = %v, want f0:2 f1:1 and no others", d.fields)
+	}
 }

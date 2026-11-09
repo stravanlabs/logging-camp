@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -122,7 +123,7 @@ func TestUptimeChecks(t *testing.T) {
 	// After a restart the alert holds until the check runs again. The
 	// failures before the restart still count, so one more failure keeps it
 	// firing, and a pass resolves it.
-	srv.checker = NewChecker(st, quiet)
+	srv.checker = NewChecker(st, quiet, true)
 	a = NewAlerter(AlertConfig{HostDownAfter: time.Hour}, "", st, nil, quiet)
 	a.notify = func(n Notice) { sent = append(sent, n.Text) }
 	a.checks = srv.checker.Statuses
@@ -168,7 +169,7 @@ func TestCheckRun(t *testing.T) {
 	addr := closed.Addr().String()
 	closed.Close()
 
-	c := NewChecker(nil, quiet)
+	c := NewChecker(nil, quiet, true)
 	for _, tc := range []struct {
 		check store.Check
 		err   string
@@ -182,5 +183,68 @@ func TestCheckRun(t *testing.T) {
 		if r.OK != (tc.err == "") || r.Error != tc.err || r.Ms <= 0 {
 			t.Errorf("%+v: got %+v", tc.check, r)
 		}
+	}
+}
+
+func TestCheckBlockedAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		addr          string
+		open, private bool // allowed with checks.private on, and with it off
+	}{
+		{"8.8.8.8", true, true},
+		{"2606:4700::1111", true, true},
+		{"127.0.0.1", true, false},
+		{"::1", true, false},
+		{"10.1.2.3", true, false},
+		{"192.168.1.1", true, false},
+		{"100.64.0.1", true, false},
+		{"fd12::1", true, false},
+		{"169.254.169.254", false, false},
+		{"::ffff:169.254.169.254", false, false},
+		{"64:ff9b::a9fe:a9fe", false, false},
+		{"fe80::1", false, false},
+		{"100.100.100.200", false, false},
+		{"fd00:ec2::254", false, false},
+		{"0.0.0.0", false, false},
+		{"::", false, false},
+		{"224.0.0.1", false, false},
+	} {
+		ip := netip.MustParseAddr(tc.addr)
+		if got := blockedAddr(ip, true) == ""; got != tc.open {
+			t.Errorf("%s with private on: allowed=%v, want %v", tc.addr, got, tc.open)
+		}
+		if got := blockedAddr(ip, false) == ""; got != tc.private {
+			t.Errorf("%s with private off: allowed=%v, want %v", tc.addr, got, tc.private)
+		}
+	}
+}
+
+func TestCheckRunBlocksMetadata(t *testing.T) {
+	// The dialer refuses before connecting, so nothing leaves this machine.
+	c := NewChecker(nil, quiet, true)
+	for _, url := range []string{"http://169.254.169.254/latest/meta-data/", "tcp://169.254.169.254:80"} {
+		if r := c.run(context.Background(), store.Check{URL: url, Every: 60}); r.OK || !strings.Contains(r.Error, "blocked 169.254.169.254") {
+			t.Errorf("%s: %+v, want blocked", url, r)
+		}
+	}
+
+	// A redirect can't bounce a check onto a blocked address either.
+	bounce := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer bounce.Close()
+	if r := c.run(context.Background(), store.Check{URL: bounce.URL, Every: 60}); r.OK || !strings.Contains(r.Error, "blocked 169.254.169.254") {
+		t.Errorf("redirect: %+v, want blocked", r)
+	}
+
+	// With checks.private off, loopback is blocked too.
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer site.Close()
+	closed := NewChecker(nil, quiet, false)
+	if r := closed.run(context.Background(), store.Check{URL: site.URL, Every: 60}); r.OK || !strings.Contains(r.Error, "checks.private is off") {
+		t.Errorf("private off: %+v, want blocked", r)
+	}
+	if r := c.run(context.Background(), store.Check{URL: site.URL, Every: 60}); !r.OK {
+		t.Errorf("private on: %+v, want OK", r)
 	}
 }

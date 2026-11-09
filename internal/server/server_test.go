@@ -142,8 +142,15 @@ func TestUIAuth(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("basic auth = %d", rec.Code)
 	}
-	if rec := do(t, h, "GET", "/api/v1/hosts", nil, map[string]string{"X-Api-Key": "secret"}); rec.Code != 200 {
-		t.Errorf("api key on read API = %d", rec.Code)
+	// The agent key only sends data in. It can't read or change anything.
+	for _, hdr := range []map[string]string{{"X-Api-Key": "secret"}, {"Authorization": "Bearer secret"}} {
+		if rec := do(t, h, "GET", "/api/v1/hosts", nil, hdr); rec.Code != 401 {
+			t.Errorf("api key %v on read API = %d, want 401", hdr, rec.Code)
+		}
+		if rec := do(t, h, "POST", "/api/v1/silences", strings.NewReader(`{"rule":"High CPU","for":"4h"}`),
+			map[string]string{"Content-Type": "application/json", "Authorization": hdr["Authorization"], "X-Api-Key": hdr["X-Api-Key"]}); rec.Code != 401 {
+			t.Errorf("api key %v muting alerts = %d, want 401", hdr, rec.Code)
+		}
 	}
 	if rec := do(t, h, "GET", "/healthz", nil, nil); rec.Code != 200 {
 		t.Errorf("healthz should stay open, got %d", rec.Code)
@@ -165,8 +172,8 @@ func TestUIAuthFailsClosed(t *testing.T) {
 	if rec.Code != 401 {
 		t.Errorf("empty basic auth = %d, want 401", rec.Code)
 	}
-	if rec := do(t, h, "GET", "/api/v1/hosts", nil, map[string]string{"X-Api-Key": "secret"}); rec.Code != 200 {
-		t.Errorf("api key = %d, want 200", rec.Code)
+	if rec := do(t, h, "GET", "/api/v1/hosts", nil, map[string]string{"X-Api-Key": "secret"}); rec.Code != 401 {
+		t.Errorf("api key = %d, want 401", rec.Code)
 	}
 
 	open, _ := newTestServer(t, Config{UI: UIConfig{Auth: "off"}})

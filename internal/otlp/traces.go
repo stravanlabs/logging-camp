@@ -43,7 +43,7 @@ func DecodeTraces(body []byte, contentType string) ([]model.Span, error) {
 	if strings.Contains(contentType, "json") {
 		rss, err = decodeTracesJSON(body)
 	} else {
-		rss, err = decodeTracesProto(body)
+		rss, err = newDecoder().decodeTracesProto(body)
 	}
 	if err != nil {
 		return nil, err
@@ -100,28 +100,28 @@ func DecodeTraces(body []byte, contentType string) ([]model.Span, error) {
 
 // ---------- protobuf ----------
 
-func decodeTracesProto(b []byte) ([]resourceSpans, error) {
+func (d *decoder) decodeTracesProto(b []byte) ([]resourceSpans, error) {
 	var out []resourceSpans
-	err := fields(b, func(num, wire int, _ uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, _ uint64, data []byte) error {
 		if num != 1 || wire != 2 {
 			return nil
 		}
 		rs := resourceSpans{attrs: map[string]any{}}
-		err := fields(data, func(num, wire int, _ uint64, data []byte) error {
+		err := d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 			switch {
 			case num == 1 && wire == 2: // Resource
-				return fields(data, func(num, wire int, _ uint64, data []byte) error {
+				return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 					if num == 1 && wire == 2 {
-						return protoKV(data, rs.attrs, 0)
+						return d.protoKV(data, rs.attrs, 0)
 					}
 					return nil
 				})
 			case num == 2 && wire == 2: // ScopeSpans
-				return fields(data, func(num, wire int, _ uint64, data []byte) error {
+				return d.fields(data, func(num, wire int, _ uint64, data []byte) error {
 					if num != 2 || wire != 2 {
 						return nil
 					}
-					sp, err := protoSpan(data)
+					sp, err := d.protoSpan(data)
 					rs.spans = append(rs.spans, sp)
 					return err
 				})
@@ -134,9 +134,9 @@ func decodeTracesProto(b []byte) ([]resourceSpans, error) {
 	return out, err
 }
 
-func protoSpan(b []byte) (rawSpan, error) {
+func (d *decoder) protoSpan(b []byte) (rawSpan, error) {
 	sp := rawSpan{attrs: map[string]any{}}
-	err := fields(b, func(num, wire int, n uint64, data []byte) error {
+	err := d.fields(b, func(num, wire int, n uint64, data []byte) error {
 		switch num {
 		case 1:
 			sp.traceID = hex.EncodeToString(data)
@@ -153,24 +153,24 @@ func protoSpan(b []byte) (rawSpan, error) {
 		case 8:
 			sp.end = n
 		case 9:
-			return protoKV(data, sp.attrs, 0)
+			return d.protoKV(data, sp.attrs, 0)
 		case 11:
 			e := rawEvent{attrs: map[string]any{}}
-			err := fields(data, func(num, wire int, n uint64, data []byte) error {
+			err := d.fields(data, func(num, wire int, n uint64, data []byte) error {
 				switch num {
 				case 1:
 					e.time = n
 				case 2:
 					e.name = string(data)
 				case 3:
-					return protoKV(data, e.attrs, 0)
+					return d.protoKV(data, e.attrs, 0)
 				}
 				return nil
 			})
 			sp.events = append(sp.events, e)
 			return err
 		case 15:
-			return fields(data, func(num, wire int, n uint64, data []byte) error {
+			return d.fields(data, func(num, wire int, n uint64, data []byte) error {
 				switch num {
 				case 2:
 					sp.statusMsg = string(data)
@@ -238,6 +238,9 @@ func (e *jsonEnum) UnmarshalJSON(b []byte) error {
 }
 
 func decodeTracesJSON(b []byte) ([]resourceSpans, error) {
+	if err := checkJSONSize(b); err != nil {
+		return nil, err
+	}
 	var req jsonTracesRequest
 	if err := json.Unmarshal(b, &req); err != nil {
 		return nil, errors.Join(ErrBad, err)

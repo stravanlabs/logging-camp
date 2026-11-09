@@ -122,7 +122,7 @@ func (a *Alerter) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			a.Eval(now)
+			safely(a.log, "alert evaluation", func() { a.Eval(now) })
 		}
 	}
 }

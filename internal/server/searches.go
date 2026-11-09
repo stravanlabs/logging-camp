@@ -103,7 +103,8 @@ func (s *Server) checkSearch(ss *store.SavedSearch) string {
 		levels = append(levels, l)
 	}
 	ss.Levels = strings.Join(levels, ",")
-	if err := s.logs.Check(logstore.Query{Text: ss.Query}); err != nil {
+	ss.Host, ss.Source = strings.TrimSpace(ss.Host), strings.TrimSpace(ss.Source)
+	if err := s.logs.Check(logstore.Query{Text: ss.Query, Host: ss.Host, Source: ss.Source}); err != nil {
 		return strings.TrimPrefix(err.Error(), logstore.ErrInvalid.Error()+": ")
 	}
 	if a := ss.Alert; a != nil {

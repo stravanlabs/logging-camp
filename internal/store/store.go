@@ -151,11 +151,12 @@ type Store struct {
 	// one writer at a time anyway; this keeps the caches in step with it.
 	writeMu sync.Mutex
 
-	mu     sync.RWMutex
-	ids    map[string]int64 // series key -> id
-	series map[int64]*Series
-	latest map[int64]Sample
-	hosts  map[string]*Host
+	mu      sync.RWMutex
+	ids     map[string]int64 // series key -> id
+	perHost map[string]int   // how many series each host has
+	series  map[int64]*Series
+	latest  map[int64]Sample
+	hosts   map[string]*Host
 	// versions is the last version each app reported, keyed by service
 	// and env, to notice deploys.
 	versions map[string]string
@@ -176,11 +177,12 @@ func Open(file string) (*Store, error) {
 		return nil, fmt.Errorf("store: add columns: %w", err)
 	}
 	s := &Store{
-		db:     db,
-		ids:    map[string]int64{},
-		series: map[int64]*Series{},
-		latest: map[int64]Sample{},
-		hosts:  map[string]*Host{},
+		db:      db,
+		ids:     map[string]int64{},
+		perHost: map[string]int{},
+		series:  map[int64]*Series{},
+		latest:  map[int64]Sample{},
+		hosts:   map[string]*Host{},
 
 		versions: map[string]string{},
 	}
@@ -250,6 +252,7 @@ func (s *Store) load() error {
 		sr.key = seriesKey(sr.Metric, sr.Host, tags)
 		s.ids[sr.key] = sr.ID
 		s.series[sr.ID] = &sr
+		s.perHost[sr.Host]++
 	}
 	rows.Close()
 
@@ -272,6 +275,15 @@ var ErrInvalid = errors.New("invalid payload")
 // Ingest stores one payload and returns how many points were accepted.
 // Points with a bad metric name, bad tags or a non-finite value are skipped
 // rather than failing the whole batch.
+// Series details live in memory, so without a limit a sender could make
+// one series per random tag value until the server ran out of memory.
+// Points that would start a series past either limit are rejected. A host's
+// own metrics are a few hundred series.
+var (
+	maxSeriesPerHost = 10_000
+	maxSeries        = 250_000
+)
+
 func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 	if !model.ValidName(p.Host) {
 		return 0, fmt.Errorf("%w: host %q", ErrInvalid, p.Host)
@@ -336,6 +348,9 @@ func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 	newIDs := map[string]int64{}
 	newLatest := map[int64]Sample{}
 	accepted := 0
+	s.mu.RLock()
+	hostSeries, allSeries := s.perHost[p.Host], len(s.series)
+	s.mu.RUnlock()
 	for _, pt := range p.Points {
 		if !model.ValidName(pt.Metric) || math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
 			continue
@@ -360,6 +375,9 @@ func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 			id, ok = newIDs[key]
 		}
 		if !ok {
+			if hostSeries+len(newSeries) >= maxSeriesPerHost || allSeries+len(newSeries) >= maxSeries {
+				continue
+			}
 			if err := insSeries.QueryRow(pt.Metric, p.Host, tags).Scan(&id); err != nil {
 				return 0, err
 			}
@@ -384,6 +402,7 @@ func (s *Store) Ingest(p model.Payload, now time.Time) (int, error) {
 		s.ids[sr.key] = id
 		s.series[id] = sr
 	}
+	s.perHost[p.Host] += len(newSeries)
 	for id, smp := range newLatest {
 		if cur, ok := s.latest[id]; !ok || smp.Ts >= cur.Ts {
 			s.latest[id] = smp
@@ -774,6 +793,7 @@ func (s *Store) deleteHostLocked(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.hosts, name)
+	delete(s.perHost, name)
 	for id, sr := range s.series {
 		if sr.Host == name {
 			delete(s.series, id)
