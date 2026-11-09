@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logparse"
+	"github.com/stravan-labs/logging-camp/internal/logparse"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,7 +34,7 @@ type Config struct {
 // LogsConfig controls log storage: one SQLite file per day in Dir.
 type LogsConfig struct {
 	// Dir defaults to a folder next to the metrics database, such as
-	// underdog-logs/ beside underdog.db.
+	// loggingcamp-logs/ beside loggingcamp.db.
 	Dir string `yaml:"dir"`
 	// Retention defaults to the metrics retention.
 	Retention time.Duration `yaml:"retention"`
@@ -70,7 +70,7 @@ func (c Config) LogsDir() string {
 // Secrets are masked as logs.redact says.
 type TracesConfig struct {
 	// Dir defaults to a folder next to the metrics database, such as
-	// underdog-traces/ beside underdog.db.
+	// loggingcamp-traces/ beside loggingcamp.db.
 	Dir string `yaml:"dir"`
 	// Retention defaults to the logs retention.
 	Retention time.Duration `yaml:"retention"`
@@ -139,7 +139,7 @@ func (r Rule) breached(v float64) bool {
 func DefaultConfig() Config {
 	return Config{
 		Listen:    ":8080",
-		DB:        "underdog.db",
+		DB:        "loggingcamp.db",
 		Retention: 7 * 24 * time.Hour,
 		Alerts: AlertConfig{
 			HostDownAfter: 2 * time.Minute,
@@ -150,7 +150,7 @@ func DefaultConfig() Config {
 
 // LoadConfig reads a YAML file; an empty file is fine. ${VAR} references are expanded from the
 // environment first, so secrets can stay out of the file. An empty path
-// returns the defaults. UNDERDOG_API_KEY, if set, is always added to the
+// returns the defaults. LOGGINGCAMP_API_KEY, if set, is always added to the
 // accepted keys.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
@@ -165,7 +165,7 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("config %s: %w", path, err)
 		}
 	}
-	if k := os.Getenv("UNDERDOG_API_KEY"); k != "" {
+	if k := os.Getenv("LOGGINGCAMP_API_KEY"); k != "" {
 		cfg.APIKeys = append(cfg.APIKeys, k)
 	}
 	def := DefaultConfig()
@@ -261,7 +261,7 @@ func (c Config) validate() error {
 		}
 	}
 	if len(keys) == 0 {
-		return errors.New("no API keys: set api_keys in the config file or UNDERDOG_API_KEY")
+		return errors.New("no API keys: set api_keys in the config file or LOGGINGCAMP_API_KEY")
 	}
 	if (c.UI.Username == "") != (c.UI.Password == "") {
 		return errors.New("ui: set both username and password, or neither")

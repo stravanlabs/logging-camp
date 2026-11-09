@@ -1,15 +1,15 @@
-# underdog server: one replica with a persistent SQLite volume.
+# Logging Camp server: one replica with a persistent SQLite volume.
 # SQLite has a single writer, so keep replicas at 1 and use Recreate.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: underdog
+  name: loggingcamp
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: underdog
-  namespace: underdog
+  name: loggingcamp
+  namespace: loggingcamp
 type: Opaque
 stringData:
   api-key: change-me          # openssl rand -hex 24
@@ -18,18 +18,18 @@ stringData:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: underdog-config
-  namespace: underdog
+  name: loggingcamp-config
+  namespace: loggingcamp
 data:
-  underdog.yaml: |
+  loggingcamp.yaml: |
     listen: ":8080"
-    db: /data/underdog.db
+    db: /data/loggingcamp.db
     retention: 168h
     logs:
       max_size: 15GB          # leave room on the 20Gi volume for metrics
-    api_keys: ["${UNDERDOG_API_KEY}"]
+    api_keys: ["${LOGGINGCAMP_API_KEY}"]
     alerts:
-      slack_webhook: ${UNDERDOG_SLACK_WEBHOOK}
+      slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
       host_down_after: 2m
       rules:
         - {name: High CPU, metric: cpu.usage_pct, op: ">", threshold: 90, for: 10m}
@@ -40,8 +40,8 @@ data:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: underdog-data
-  namespace: underdog
+  name: loggingcamp-data
+  namespace: loggingcamp
 spec:
   accessModes: [ReadWriteOnce]
   resources:
@@ -51,17 +51,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: underdog
-  namespace: underdog
+  name: loggingcamp
+  namespace: loggingcamp
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
-    matchLabels: {app: underdog}
+    matchLabels: {app: loggingcamp}
   template:
     metadata:
-      labels: {app: underdog}
+      labels: {app: loggingcamp}
     spec:
       securityContext:
         runAsNonRoot: true
@@ -69,13 +69,13 @@ spec:
         fsGroup: 65532
       containers:
         - name: server
-          image: underdog:latest   # replace with your registry image
-          args: [server, --config, /etc/underdog/underdog.yaml]
+          image: loggingcamp:latest   # replace with your registry image
+          args: [server, --config, /etc/loggingcamp/loggingcamp.yaml]
           env:
-            - name: UNDERDOG_API_KEY
-              valueFrom: {secretKeyRef: {name: underdog, key: api-key}}
-            - name: UNDERDOG_SLACK_WEBHOOK
-              valueFrom: {secretKeyRef: {name: underdog, key: slack-webhook}}
+            - name: LOGGINGCAMP_API_KEY
+              valueFrom: {secretKeyRef: {name: loggingcamp, key: api-key}}
+            - name: LOGGINGCAMP_SLACK_WEBHOOK
+              valueFrom: {secretKeyRef: {name: loggingcamp, key: slack-webhook}}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
@@ -91,19 +91,19 @@ spec:
             readOnlyRootFilesystem: true
           volumeMounts:
             - {name: data, mountPath: /data}
-            - {name: config, mountPath: /etc/underdog}
+            - {name: config, mountPath: /etc/loggingcamp}
       volumes:
         - name: data
-          persistentVolumeClaim: {claimName: underdog-data}
+          persistentVolumeClaim: {claimName: loggingcamp-data}
         - name: config
-          configMap: {name: underdog-config}
+          configMap: {name: loggingcamp-config}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: underdog
-  namespace: underdog
+  name: loggingcamp
+  namespace: loggingcamp
 spec:
-  selector: {app: underdog}
+  selector: {app: loggingcamp}
   ports:
     - {name: http, port: 8080, targetPort: http}

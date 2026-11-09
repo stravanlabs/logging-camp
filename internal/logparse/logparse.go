@@ -76,7 +76,7 @@ func hasControl(s string) bool {
 	return false
 }
 
-// NormalizeLevel maps the many spellings of a level onto the four underdog
+// NormalizeLevel maps the many spellings of a level onto the four Logging Camp
 // uses. Unknown names return "".
 func NormalizeLevel(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {

@@ -1,4 +1,4 @@
-// Package server is the underdog HTTP server: ingest, query API, alerting
+// Package server is the Logging Camp HTTP server: ingest, query API, alerting
 // and the embedded dashboard.
 package server
 
@@ -17,11 +17,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/otlp"
-	"github.com/scottzirkel/underdog/internal/store"
-	"github.com/scottzirkel/underdog/internal/tracestore"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/otlp"
+	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/tracestore"
 )
 
 const maxIngestBytes = 16 << 20
@@ -77,7 +77,7 @@ func (s *Server) Run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(shut)
 	}()
-	s.log.Info("underdog server listening", "addr", s.cfg.Listen, "db", s.cfg.DB, "retention", s.cfg.Retention,
+	s.log.Info("Logging Camp server listening", "addr", s.cfg.Listen, "db", s.cfg.DB, "retention", s.cfg.Retention,
 		"logs", s.cfg.LogsDir(), "log_retention", s.cfg.Logs.Retention, "log_redact", s.cfg.Logs.Redact != "off",
 		"traces", s.cfg.TracesDir(), "trace_retention", s.cfg.Traces.Retention,
 		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Username != "")
@@ -233,7 +233,7 @@ func (s *Server) requireUI(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("WWW-Authenticate", `Basic realm="underdog"`)
+		w.Header().Set("WWW-Authenticate", `Basic realm="Logging Camp"`)
 		writeError(w, http.StatusUnauthorized, "authentication required")
 	})
 }

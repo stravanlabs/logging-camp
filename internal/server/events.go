@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 // Events are the markers on every chart: deploys sent from CI, plus host
-// restarts and app version changes that underdog notices by itself.
+// restarts and app version changes that Logging Camp notices by itself.
 
 // handleAddEvent stores an event sent with an API key, such as
 // {"title": "api v42 deployed"} from a deploy script.

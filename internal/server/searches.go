@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 // Saved searches: named Logs page searches the whole team shares, each

@@ -1,4 +1,4 @@
-# underdog
+# Logging Camp
 
 Self-hosted monitoring that fits in one binary. You get host metrics, log search, traces, dashboards and Slack alerts, with no sales calls and nothing to set up.
 
@@ -18,31 +18,36 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 - **OpenTelemetry.** Apps that export logs, metrics or traces over OTLP can send them straight to the server. Counters arrive as rates and histograms as percentiles, ready to chart.
 - **Custom metrics.** Anything that can send an HTTP POST can push its own numbers, for example request rates or queue depth.
 
+## Two ways to run it
+
+- **Self-hosted, free.** You run the server and the agents on your own machines, and your data never leaves them. Everything in this repository is included. Any person or company may use it for free under the [Elastic License 2.0](#license).
+- **Logging Camp Cloud, paid.** We run the server for you, including storage, backups and upgrades. You install only the agent. It is coming soon.
+
 ## Quick start
 
 ```sh
 make build
-UNDERDOG_API_KEY=dev ./bin/underdog server            # http://localhost:8080
-./bin/underdog agent --server http://localhost:8080 --api-key dev
+LOGGINGCAMP_API_KEY=dev ./bin/loggingcamp server   # http://localhost:8080
+./bin/loggingcamp agent --server http://localhost:8080 --api-key dev
 ```
 
-Your machine appears on the dashboard within 10 seconds. Its journal shows up under Logs; add `--logs '/var/log/nginx/*.log'` to tail files too. To see what the agent collects without a server, run `./bin/underdog agent --print`.
+Your machine appears on the dashboard within 10 seconds. Its journal shows up under Logs; add `--logs '/var/log/nginx/*.log'` to tail files too. To see what the agent collects without a server, run `./bin/loggingcamp agent --print`.
 
 ## Running it for real
 
 | Where | How |
 |---|---|
 | Kubernetes | Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Change the image and the API key first. The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root. |
-| Plain Linux servers | Copy the binary to `/usr/local/bin/underdog` and install `deploy/systemd/underdog-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `UNDERDOG_LOGS`. |
+| Plain Linux servers | Copy the binary to `/usr/local/bin/loggingcamp` and install `deploy/systemd/loggingcamp-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`. |
 | Docker | `make docker`. The image is distroless and runs as non-root. |
 
 Run exactly one server per database, because SQLite has a single writer. One small instance handles dozens of hosts easily.
 
 ## Configuration
 
-Copy `underdog.example.yaml` to `underdog.yaml`, then run `underdog server --config underdog.yaml`. Every option is commented in the example. The main ones:
+Copy `loggingcamp.example.yaml` to `loggingcamp.yaml`, then run `loggingcamp server --config loggingcamp.yaml`. Every option is commented in the example. The main ones:
 
-- `api_keys` lists the keys agents may use. `UNDERDOG_API_KEY` is also accepted. The server refuses to start without a key.
+- `api_keys` lists the keys agents may use. `LOGGINGCAMP_API_KEY` is also accepted. The server refuses to start without a key.
 - `retention` sets how long points are kept. The default is 7 days. Hosts that stay silent longer than this are forgotten.
 - `logs.retention` sets how long log lines are kept. It defaults to `retention`. `logs.max_size`, such as `20GB`, caps disk use by deleting the oldest days first.
 - `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
@@ -53,38 +58,38 @@ Copy `underdog.example.yaml` to `underdog.yaml`, then run `underdog server --con
 
 `${VAR}` in the config file is filled from the environment, so secrets can stay out of the file.
 
-The agent takes flags or env vars. Run `underdog agent -h` for the full list.
+The agent takes flags or env vars. Run `loggingcamp agent -h` for the full list.
 
 | Flag | Env | Default |
 |---|---|---|
-| `--server` | `UNDERDOG_SERVER` | required |
-| `--api-key` | `UNDERDOG_API_KEY` | required |
-| `--interval` | `UNDERDOG_INTERVAL` | `10s` |
-| `--tags` | `UNDERDOG_TAGS` | none, e.g. `env=prod,role=web` |
-| `--hostname` | `UNDERDOG_HOSTNAME` | detected |
-| `--host-root` | `UNDERDOG_HOST_ROOT` | `/`, or `/host` in a container |
-| `--logs` | `UNDERDOG_LOGS` | none, e.g. `/var/log/nginx/*.log,/var/www/app/storage/logs/*.log` |
-| `--journal` | `UNDERDOG_JOURNAL` | `auto`: on when `journalctl` exists |
-| `--pod-logs` | `UNDERDOG_POD_LOGS` | `auto`: on when `/var/log/pods` exists |
-| `--state-dir` | `UNDERDOG_STATE_DIR` | `$STATE_DIRECTORY`, else `/var/lib/underdog-agent` |
-| `--redact` | `UNDERDOG_REDACT` | `on`: mask secrets before shipping. `off` ships lines as written. |
-| `--redact-keys` | `UNDERDOG_REDACT_KEYS` | none, e.g. `email,phone`: more field names to mask |
+| `--server` | `LOGGINGCAMP_SERVER` | required |
+| `--api-key` | `LOGGINGCAMP_API_KEY` | required |
+| `--interval` | `LOGGINGCAMP_INTERVAL` | `10s` |
+| `--tags` | `LOGGINGCAMP_TAGS` | none, e.g. `env=prod,role=web` |
+| `--hostname` | `LOGGINGCAMP_HOSTNAME` | detected |
+| `--host-root` | `LOGGINGCAMP_HOST_ROOT` | `/`, or `/host` in a container |
+| `--logs` | `LOGGINGCAMP_LOGS` | none, e.g. `/var/log/nginx/*.log,/var/www/app/storage/logs/*.log` |
+| `--journal` | `LOGGINGCAMP_JOURNAL` | `auto`: on when `journalctl` exists |
+| `--pod-logs` | `LOGGINGCAMP_POD_LOGS` | `auto`: on when `/var/log/pods` exists |
+| `--state-dir` | `LOGGINGCAMP_STATE_DIR` | `$STATE_DIRECTORY`, else `/var/lib/loggingcamp-agent` |
+| `--redact` | `LOGGINGCAMP_REDACT` | `on`: mask secrets before shipping. `off` ships lines as written. |
+| `--redact-keys` | `LOGGINGCAMP_REDACT_KEYS` | none, e.g. `email,phone`: more field names to mask |
 
 ## Sending your own metrics
 
 POST JSON to `/api/v1/ingest` with your API key. `ts` (unix seconds) is optional and defaults to now. `tags` are optional too.
 
 ```sh
-curl -X POST https://underdog.internal/api/v1/ingest \
-  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+curl -X POST https://loggingcamp.internal/api/v1/ingest \
+  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
   -d '{"host":"web-1","points":[{"metric":"app.orders_created","value":3,"tags":{"app":"shop"}}]}'
 ```
 
 From PHP:
 
 ```php
-Http::withToken(config('services.underdog.key'))
-    ->post(config('services.underdog.url').'/api/v1/ingest', [
+Http::withToken(config('services.loggingcamp.key'))
+    ->post(config('services.loggingcamp.url').'/api/v1/ingest', [
         'host' => gethostname(),
         'points' => [['metric' => 'queue.depth', 'value' => Queue::size(), 'tags' => ['queue' => 'default']]],
     ]);
@@ -109,8 +114,8 @@ Every chart draws a dashed line where something changed, and its tooltip names i
 Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart.
 
 ```sh
-curl -X POST https://underdog.internal/api/v1/events \
-  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+curl -X POST https://loggingcamp.internal/api/v1/events \
+  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"title":"api '"$GIT_SHA"' deployed","tags":{"by":"'"$USER"'"}}'
 ```
@@ -220,8 +225,8 @@ Add your own field names with `--redact-keys email,phone` on the agent, or `logs
 POST JSON to `/api/v1/logs`. Only `message` is required. `ts` may be in seconds, milliseconds, microseconds or nanoseconds, and defaults to now. Without a `level`, one is guessed from the message. A JSON or logfmt message is split into fields like any other line, and your `attrs` win over fields of the same name.
 
 ```sh
-curl -X POST https://underdog.internal/api/v1/logs \
-  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+curl -X POST https://loggingcamp.internal/api/v1/logs \
+  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
   -d '{"host":"web-1","lines":[{"source":"deploy","level":"info","message":"Deployed v1.4.2","attrs":{"sha":"9f3c1e2"}}]}'
 ```
 
@@ -230,7 +235,7 @@ curl -X POST https://underdog.internal/api/v1/logs \
 OpenTelemetry SDKs can send logs, metrics and traces straight to the server. They read these standard variables, and add `/v1/logs`, `/v1/metrics` and `/v1/traces` themselves:
 
 ```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=https://underdog.internal
+OTEL_EXPORTER_OTLP_ENDPOINT=https://loggingcamp.internal
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"
 ```
@@ -284,8 +289,8 @@ Add a check from the page, or with the API. A check needs a name and a URL:
 Checks run from the server every 30 seconds to 15 minutes, and time out after 10 seconds. Two failures in a row fire the built-in **Check failing** alert. An HTTPS certificate that ends within 14 days fires **Certificate expiring**. Results are kept as long as metrics.
 
 ```sh
-curl -X POST https://underdog.internal/api/v1/checks \
-  -H "Authorization: Bearer $UNDERDOG_API_KEY" \
+curl -X POST https://loggingcamp.internal/api/v1/checks \
+  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Shop","url":"https://shop.example/health","every":60,"contains":"ok"}'
 ```
@@ -303,7 +308,7 @@ A webhook gets a body like this:
 ```json
 {"status": "firing", "rule": "High CPU", "host": "web-1", "metric": "cpu.usage_pct",
  "value": 97, "op": ">", "threshold": 90, "since": 1700000000, "at": 1700000060,
- "url": "https://underdog.internal/#/host/web-1", "text": ":rotating_light: *High CPU* is firing on web-1: …"}
+ "url": "https://loggingcamp.internal/#/host/web-1", "text": ":rotating_light: *High CPU* is firing on web-1: …"}
 ```
 
 `status` is `firing`, `resolved` or `test`. A log alert has `query` in place of `metric`. An uptime check alert has `target`, the URL checked, and `error`, with the check's name in `host`. `text` is a ready-made chat message, so chat apps that accept Slack-style webhooks can show it as is.
@@ -381,6 +386,7 @@ make test     # go vet + go test -race
 
 The code is laid out like this:
 
+- `cmd/loggingcamp` holds the `loggingcamp` command, which starts the server or the agent.
 - `internal/agent` holds the collectors, the log tailers and the send loops.
 - `internal/store` holds the metric storage and queries.
 - `internal/logstore` holds the log storage, full-text search and patterns.
@@ -397,3 +403,13 @@ The code is laid out like this:
 - Reading the journal from inside the container image, which has no `journalctl`.
 - Downsampled rollups, so retention can stretch to months.
 - Process and container metrics.
+
+## License
+
+Logging Camp is source-available under the [Elastic License 2.0](LICENSE). It is not open source, because it limits one kind of use. In short:
+
+- You may use it for free, at work or at home, on as many servers as you like.
+- You may change your copy and share it. Keep the license and copyright notices, and mark what you changed.
+- You may not offer Logging Camp to others as a hosted or managed service. That is what Logging Camp Cloud is for.
+
+This summary is not the license. The [LICENSE](LICENSE) file is what counts.

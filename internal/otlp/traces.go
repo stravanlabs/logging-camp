@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 var spanKinds = []string{"internal", "internal", "server", "client", "producer", "consumer"}

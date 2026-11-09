@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/store"
-	"github.com/scottzirkel/underdog/internal/tracestore"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/tracestore"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -146,7 +146,7 @@ func TestAlerter(t *testing.T) {
 		HostDownAfter: 2 * time.Minute,
 		Rules:         []Rule{{Name: "High CPU", Metric: "cpu.usage_pct", Op: ">", Threshold: 90, For: time.Minute}},
 	}
-	a := NewAlerter(cfg, "https://underdog.example", st, nil, quiet)
+	a := NewAlerter(cfg, "https://loggingcamp.example", st, nil, quiet)
 	var sent []string
 	a.notify = func(n Notice) { sent = append(sent, n.Text) }
 
@@ -169,7 +169,7 @@ func TestAlerter(t *testing.T) {
 	if act := a.Active(); len(act) != 1 || act[0].State != "firing" || len(sent) != 1 {
 		t.Fatalf("after hold: active=%+v sent=%v", act, sent)
 	}
-	if !strings.Contains(sent[0], "High CPU") || !strings.Contains(sent[0], "97") || !strings.Contains(sent[0], "underdog.example/#/host/web-1") {
+	if !strings.Contains(sent[0], "High CPU") || !strings.Contains(sent[0], "97") || !strings.Contains(sent[0], "loggingcamp.example/#/host/web-1") {
 		t.Errorf("firing message = %q", sent[0])
 	}
 
@@ -206,10 +206,10 @@ func TestAlerter(t *testing.T) {
 
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "underdog.yaml")
+	path := filepath.Join(dir, "loggingcamp.yaml")
 	os.WriteFile(path, []byte(`
 listen: ":9999"
-api_keys: ["${TEST_UNDERDOG_KEY}"]
+api_keys: ["${TEST_LOGGINGCAMP_KEY}"]
 alerts:
   rules:
     - name: Disk full
@@ -218,7 +218,7 @@ alerts:
       threshold: 90
       for: 5m
 `), 0o600)
-	t.Setenv("TEST_UNDERDOG_KEY", "from-env")
+	t.Setenv("TEST_LOGGINGCAMP_KEY", "from-env")
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ alerts:
 		t.Error("want an error for an unknown key")
 	}
 	os.WriteFile(path, nil, 0o600)
-	t.Setenv("UNDERDOG_API_KEY", "")
+	t.Setenv("LOGGINGCAMP_API_KEY", "")
 	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "no API keys") {
 		t.Errorf("want missing key error, got %v", err)
 	}
@@ -381,8 +381,8 @@ func TestLogsConfig(t *testing.T) {
 			t.Errorf("parseSize(%q) accepted", bad)
 		}
 	}
-	cfg := Config{DB: "/data/underdog.db"}
-	if cfg.LogsDir() != "/data/underdog-logs" {
+	cfg := Config{DB: "/data/loggingcamp.db"}
+	if cfg.LogsDir() != "/data/loggingcamp-logs" {
 		t.Errorf("LogsDir = %q", cfg.LogsDir())
 	}
 	path := filepath.Join(t.TempDir(), "u.yaml")

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 const t0 = uint64(1_792_000_000) * 1e9

@@ -1,0 +1,24 @@
+# Install: copy the binary to /usr/local/bin/loggingcamp and the config to
+# /etc/loggingcamp/loggingcamp.yaml with db: /var/lib/loggingcamp/loggingcamp.db. Put
+# secrets (LOGGINGCAMP_API_KEY, LOGGINGCAMP_SLACK_WEBHOOK) in
+# /etc/loggingcamp/server.env (mode 0600), then:
+#   systemctl enable --now loggingcamp-server
+[Unit]
+Description=Logging Camp server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/loggingcamp/server.env
+ExecStart=/usr/local/bin/loggingcamp server --config /etc/loggingcamp/loggingcamp.yaml
+Restart=always
+RestartSec=5
+DynamicUser=yes
+StateDirectory=loggingcamp
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

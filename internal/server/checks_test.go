@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 func TestUptimeChecks(t *testing.T) {
@@ -158,7 +158,7 @@ func TestUptimeChecks(t *testing.T) {
 
 func TestCheckRun(t *testing.T) {
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("User-Agent") != "underdog-uptime" {
+		if r.Header.Get("User-Agent") != "loggingcamp-uptime" {
 			w.WriteHeader(http.StatusTeapot)
 		}
 		w.Write([]byte("hello"))

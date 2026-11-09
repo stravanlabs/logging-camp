@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 func (s *Server) handlePins(w http.ResponseWriter, r *http.Request) {

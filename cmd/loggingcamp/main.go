@@ -1,4 +1,4 @@
-// underdog is a small, self-hosted server monitor: an agent that collects
+// Logging Camp is a small, self-hosted server monitor: an agent that collects
 // host metrics and logs, and a server that stores them, charts them,
 // searches them and alerts on them.
 package main
@@ -14,26 +14,26 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/agent"
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/server"
-	"github.com/scottzirkel/underdog/internal/store"
-	"github.com/scottzirkel/underdog/internal/tracestore"
-	"github.com/scottzirkel/underdog/web"
+	"github.com/stravan-labs/logging-camp/internal/agent"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/server"
+	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/tracestore"
+	"github.com/stravan-labs/logging-camp/web"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = `underdog: self-hosted server monitoring
+const usage = `Logging Camp: self-hosted server monitoring
 
 Usage:
-  underdog server [--config underdog.yaml]   run the server and dashboard
-  underdog agent  --server URL --api-key KEY  collect and ship metrics and logs
-  underdog version
+  loggingcamp server [--config loggingcamp.yaml]   run the server and dashboard
+  loggingcamp agent  --server URL --api-key KEY    collect and ship metrics and logs
+  loggingcamp version
 
-Run "underdog server -h" or "underdog agent -h" for all flags.
+Run "loggingcamp server -h" or "loggingcamp agent -h" for all flags.
 `
 
 func main() {
@@ -74,7 +74,7 @@ func env(key, fallback string) string {
 
 func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	cfgPath := fs.String("config", env("UNDERDOG_CONFIG", ""), "YAML config file (env UNDERDOG_CONFIG)")
+	cfgPath := fs.String("config", env("LOGGINGCAMP_CONFIG", ""), "YAML config file (env LOGGINGCAMP_CONFIG)")
 	listen := fs.String("listen", "", "listen address, overrides the config (e.g. :8080)")
 	db := fs.String("db", "", "SQLite file, overrides the config")
 	fs.Parse(args)
@@ -111,18 +111,18 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 
 func runAgent(ctx context.Context, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
-	srv := fs.String("server", env("UNDERDOG_SERVER", ""), "server base URL (env UNDERDOG_SERVER)")
-	key := fs.String("api-key", env("UNDERDOG_API_KEY", ""), "API key (env UNDERDOG_API_KEY)")
-	interval := fs.Duration("interval", durationEnv("UNDERDOG_INTERVAL", 10*time.Second), "collection interval (env UNDERDOG_INTERVAL)")
-	root := fs.String("host-root", env("UNDERDOG_HOST_ROOT", "/"), "host filesystem root; set to the mount point of the host's / when running in a container (env UNDERDOG_HOST_ROOT)")
-	host := fs.String("hostname", env("UNDERDOG_HOSTNAME", ""), "report as this host name (env UNDERDOG_HOSTNAME)")
-	tags := fs.String("tags", env("UNDERDOG_TAGS", ""), "host tags, e.g. env=prod,role=web (env UNDERDOG_TAGS)")
-	logs := fs.String("logs", env("UNDERDOG_LOGS", ""), "log files to tail, as comma-separated globs, e.g. /var/log/nginx/*.log (env UNDERDOG_LOGS)")
-	journal := fs.String("journal", env("UNDERDOG_JOURNAL", "auto"), "read the systemd journal: auto, on or off (env UNDERDOG_JOURNAL)")
-	podLogs := fs.String("pod-logs", env("UNDERDOG_POD_LOGS", "auto"), "read Kubernetes pod logs from /var/log/pods: auto, on or off (env UNDERDOG_POD_LOGS)")
-	stateDir := fs.String("state-dir", env("UNDERDOG_STATE_DIR", firstPath(os.Getenv("STATE_DIRECTORY"), "/var/lib/underdog-agent")), "where to remember log positions across restarts (env UNDERDOG_STATE_DIR)")
-	redact := fs.String("redact", env("UNDERDOG_REDACT", "on"), "mask passwords, tokens, keys and card numbers in logs before sending: on or off (env UNDERDOG_REDACT)")
-	redactKeys := fs.String("redact-keys", env("UNDERDOG_REDACT_KEYS", ""), "more field names to mask, e.g. email,phone (env UNDERDOG_REDACT_KEYS)")
+	srv := fs.String("server", env("LOGGINGCAMP_SERVER", ""), "server base URL (env LOGGINGCAMP_SERVER)")
+	key := fs.String("api-key", env("LOGGINGCAMP_API_KEY", ""), "API key (env LOGGINGCAMP_API_KEY)")
+	interval := fs.Duration("interval", durationEnv("LOGGINGCAMP_INTERVAL", 10*time.Second), "collection interval (env LOGGINGCAMP_INTERVAL)")
+	root := fs.String("host-root", env("LOGGINGCAMP_HOST_ROOT", "/"), "host filesystem root; set to the mount point of the host's / when running in a container (env LOGGINGCAMP_HOST_ROOT)")
+	host := fs.String("hostname", env("LOGGINGCAMP_HOSTNAME", ""), "report as this host name (env LOGGINGCAMP_HOSTNAME)")
+	tags := fs.String("tags", env("LOGGINGCAMP_TAGS", ""), "host tags, e.g. env=prod,role=web (env LOGGINGCAMP_TAGS)")
+	logs := fs.String("logs", env("LOGGINGCAMP_LOGS", ""), "log files to tail, as comma-separated globs, e.g. /var/log/nginx/*.log (env LOGGINGCAMP_LOGS)")
+	journal := fs.String("journal", env("LOGGINGCAMP_JOURNAL", "auto"), "read the systemd journal: auto, on or off (env LOGGINGCAMP_JOURNAL)")
+	podLogs := fs.String("pod-logs", env("LOGGINGCAMP_POD_LOGS", "auto"), "read Kubernetes pod logs from /var/log/pods: auto, on or off (env LOGGINGCAMP_POD_LOGS)")
+	stateDir := fs.String("state-dir", env("LOGGINGCAMP_STATE_DIR", firstPath(os.Getenv("STATE_DIRECTORY"), "/var/lib/loggingcamp-agent")), "where to remember log positions across restarts (env LOGGINGCAMP_STATE_DIR)")
+	redact := fs.String("redact", env("LOGGINGCAMP_REDACT", "on"), "mask passwords, tokens, keys and card numbers in logs before sending: on or off (env LOGGINGCAMP_REDACT)")
+	redactKeys := fs.String("redact-keys", env("LOGGINGCAMP_REDACT_KEYS", ""), "more field names to mask, e.g. email,phone (env LOGGINGCAMP_REDACT_KEYS)")
 	print := fs.Bool("print", false, "collect one batch of metrics, print it as JSON and exit")
 	fs.Parse(args)
 

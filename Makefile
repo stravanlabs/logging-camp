@@ -4,7 +4,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 .PHONY: build test run-server run-agent docker clean
 
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/underdog .
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/loggingcamp ./cmd/loggingcamp
 
 test:
 	go vet ./...
@@ -12,13 +12,13 @@ test:
 
 # Local dev: a server on :8080 and an agent on this machine reporting to it.
 run-server: build
-	UNDERDOG_API_KEY=dev ./bin/underdog server
+	LOGGINGCAMP_API_KEY=dev ./bin/loggingcamp server
 
 run-agent: build
-	./bin/underdog agent --server http://localhost:8080 --api-key dev
+	./bin/loggingcamp agent --server http://localhost:8080 --api-key dev
 
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t underdog:$(VERSION) .
+	docker build --build-arg VERSION=$(VERSION) -t loggingcamp:$(VERSION) .
 
 clean:
 	rm -rf bin

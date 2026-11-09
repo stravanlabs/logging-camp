@@ -1,4 +1,4 @@
-// underdog dashboard. Plain JS, no build step, no dependencies.
+// Logging Camp dashboard. Plain JS, no build step, no dependencies.
 'use strict';
 
 // ---------- small helpers ----------
@@ -39,8 +39,8 @@ function setAttrs(el, attrs) {
 
 function store(key, value) {
   try {
-    if (value === undefined) return localStorage.getItem('underdog.' + key);
-    localStorage.setItem('underdog.' + key, value);
+    if (value === undefined) return localStorage.getItem('loggingcamp.' + key);
+    localStorage.setItem('loggingcamp.' + key, value);
   } catch { /* private mode or blocked storage: fine, just don't remember */ }
   return null;
 }
@@ -633,7 +633,7 @@ function banner(main, err) {
   let b = main.querySelector(':scope > .banner');
   if (!err) { b?.remove(); return; }
   if (!b) { b = h('div', { class: 'banner', role: 'alert' }); main.prepend(b); }
-  b.textContent = err instanceof HTTPError ? err.message : 'Can’t reach the underdog server. Showing the last data received.';
+  b.textContent = err instanceof HTTPError ? err.message : 'Can’t reach the Logging Camp server. Showing the last data received.';
 }
 
 function markUpdated() {
@@ -685,7 +685,7 @@ async function refresh() {
 // ---------- views ----------
 
 function hostsView(main, toolbar) {
-  document.title = 'Hosts · underdog';
+  document.title = 'Hosts · Logging Camp';
   let filter = '';
   let last = null;
   const search = h('input', {
@@ -787,7 +787,7 @@ function hostsView(main, toolbar) {
       body.replaceChildren(h('div', { class: 'card empty-state' },
         h('h2', null, 'No hosts yet'),
         h('p', null, 'Run the agent on a server and it shows up here within ten seconds.'),
-        h('pre', null, `underdog agent \\\n  --server ${location.origin} \\\n  --api-key $UNDERDOG_API_KEY`)));
+        h('pre', null, `loggingcamp agent \\\n  --server ${location.origin} \\\n  --api-key $LOGGINGCAMP_API_KEY`)));
       return;
     }
 
@@ -850,7 +850,7 @@ const HOST_PANELS = [
 ];
 
 function hostView(name, params, main, toolbar) {
-  document.title = name + ' · underdog';
+  document.title = name + ' · Logging Camp';
   // A fixed window, from a log line ("at") or a zoomed log search.
   const at = Number(params.get('at')) || null;
   let fixed = at ? { from: at - 1800, to: at + 1800 } : null;
@@ -970,7 +970,7 @@ function hostView(name, params, main, toolbar) {
       let x;
       try { x = await hostP; } catch (err) {
         if (err instanceof HTTPError) {
-          head.replaceChildren(h('div', null, h('h1', null, name), h('p', { class: 'muted' }, 'This host isn’t reporting to underdog.')));
+          head.replaceChildren(h('div', null, h('h1', null, name), h('p', { class: 'muted' }, 'This host isn’t reporting to Logging Camp.')));
           grid.replaceChildren();
           return;
         }
@@ -1041,7 +1041,7 @@ function pinButton(get) {
 }
 
 function exploreView(params, main, toolbar) {
-  document.title = 'Explore · underdog';
+  document.title = 'Explore · Logging Camp';
   const state = {
     metric: params.get('metric') || 'cpu.usage_pct',
     host: params.get('host') || '',
@@ -1142,7 +1142,7 @@ const fmtPct = (v) => (v == null ? '–' : v >= 99.995 ? '100%' : trim(v, v >= 9
 const fmtMs = (v) => (v == null ? '–' : v >= 1000 ? trim(v / 1000, 2) + ' s' : v >= 10 ? Math.round(v) + ' ms' : v >= 1 ? trim(v, 1) + ' ms' : '<1 ms');
 
 function uptimeView(main, toolbar) {
-  document.title = 'Uptime · underdog';
+  document.title = 'Uptime · Logging Camp';
   let editing = null; // the check in the form; {} for a new one
   let last = null; // the latest /checks response
   let chart = null;
@@ -1154,7 +1154,7 @@ function uptimeView(main, toolbar) {
   const formSlot = h('div');
   const list = h('div');
   const chartCard = h('section', { class: 'card panel wide uptime-chart' },
-    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Response time'), h('div', { class: 'sub' }, 'Average per bar, as seen from the underdog server'))));
+    h('div', { class: 'head' }, h('div', null, h('h3', null, 'Response time'), h('div', { class: 'sub' }, 'Average per bar, as seen from the Logging Camp server'))));
   main.append(formSlot, list, chartCard);
 
   function drawForm() {
@@ -1303,7 +1303,7 @@ function splitNote(ts) {
 }
 
 function alertsView(main) {
-  document.title = 'Alerts · underdog';
+  document.title = 'Alerts · Logging Camp';
   const body = h('div');
   main.append(body);
   let testNote = null; // how the last test message went
@@ -1821,7 +1821,7 @@ function chartLabel(fn, field, by) {
 }
 
 function logsView(params, main, toolbar) {
-  document.title = 'Logs · underdog';
+  document.title = 'Logs · Logging Camp';
   const state = {
     q: params.get('q') || '',
     host: params.get('host') || '',
@@ -2600,7 +2600,7 @@ function logsView(params, main, toolbar) {
     }
     return h('div', { class: 'empty-state' }, h('h2', null, 'No logs yet'),
       h('p', null, 'The agent ships the systemd journal and Kubernetes pod logs on its own. Add log files with --logs:'),
-      h('pre', null, `underdog agent --logs '/var/log/nginx/*.log,/var/www/*/storage/logs/*.log'`),
+      h('pre', null, `loggingcamp agent --logs '/var/log/nginx/*.log,/var/www/*/storage/logs/*.log'`),
       h('p', null, 'Apps can also send logs straight here with OpenTelemetry:'),
       h('pre', null, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=${location.origin}/v1/logs\nOTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_LOGS_HEADERS="Authorization=Bearer%20<your API key>"`));
   }
@@ -2866,7 +2866,7 @@ function httpStatus(attrs) {
 }
 
 function tracesView(params, main, toolbar) {
-  document.title = 'Traces · underdog';
+  document.title = 'Traces · Logging Camp';
   const state = { q: params.get('q') || '', sort: params.get('sort') === 'slowest' ? 'slowest' : 'newest' };
   const openSvc = new Set();
   let gen = 0;
@@ -2985,7 +2985,7 @@ function tracesView(params, main, toolbar) {
           h('p', null, 'Try a longer time range, or loosen the search.'),
           h('button', { class: 'btn', type: 'button', onclick: () => { searchIn.value = ''; apply(); } }, 'Clear search'))
         : h('div', { class: 'empty-state' }, h('h2', null, 'No traces yet'),
-          h('p', null, 'Point any OpenTelemetry SDK or Collector at underdog over HTTP. Requests show up here within seconds.'),
+          h('p', null, 'Point any OpenTelemetry SDK or Collector at Logging Camp over HTTP. Requests show up here within seconds.'),
           h('pre', null, `OTEL_EXPORTER_OTLP_ENDPOINT=${location.origin}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"`)));
       return;
     }
@@ -3057,7 +3057,7 @@ function layoutTrace(spans) {
 }
 
 function traceView(id, main, toolbar) {
-  document.title = 'Trace · underdog';
+  document.title = 'Trace · Logging Camp';
   const open = new Set(); // expanded span ids
   let spans = null;
   let logs = [];
@@ -3082,7 +3082,7 @@ function traceView(id, main, toolbar) {
       return i < SVC_COLORS ? `var(--s${i + 1})` : 'var(--lv-rest)';
     };
     const failed = spans.filter((sp) => sp.error).length;
-    document.title = `${root.name} · Trace · underdog`;
+    document.title = `${root.name} · Trace · Logging Camp`;
     fill(head,
       h('div', { class: 'grow' },
         h('h1', null, root.name),

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 // Uptime checks run from the server: an HTTP(S) GET, or a TCP connect for
@@ -189,7 +189,7 @@ func (c *Checker) run(ctx context.Context, ch store.Check) store.CheckResult {
 		r.Error = "bad URL"
 		return r
 	}
-	req.Header.Set("User-Agent", "underdog-uptime")
+	req.Header.Set("User-Agent", "loggingcamp-uptime")
 	resp, err := c.client.Do(req)
 	r.Ms = took()
 	if err != nil {

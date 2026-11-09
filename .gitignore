@@ -2,6 +2,6 @@
 *.db
 *.db-shm
 *.db-wal
-/underdog.yaml
+/loggingcamp.yaml
 /*-logs/
 /*-traces/

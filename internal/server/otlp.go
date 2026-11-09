@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/scottzirkel/underdog/internal/otlp"
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/otlp"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 // handleOTLPMetrics accepts OpenTelemetry metric exports over HTTP, in

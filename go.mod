@@ -1,4 +1,4 @@
-module github.com/scottzirkel/underdog
+module github.com/stravan-labs/logging-camp
 
 go 1.27.0
 

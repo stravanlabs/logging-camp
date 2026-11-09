@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logparse"
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/logparse"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 const (

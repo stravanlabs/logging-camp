@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 func TestStats(t *testing.T) {

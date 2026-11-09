@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 func TestSilencesAndHistory(t *testing.T) {
@@ -171,7 +171,7 @@ func TestWebhooks(t *testing.T) {
 		HostDownAfter: time.Hour, EvalInterval: time.Hour,
 		Rules: []Rule{{Name: "High CPU", Metric: "cpu.usage_pct", Op: ">", Threshold: 90}},
 	}
-	a := NewAlerter(cfg, "https://underdog.example", st, nil, quiet)
+	a := NewAlerter(cfg, "https://loggingcamp.example", st, nil, quiet)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go a.Run(ctx)
@@ -199,7 +199,7 @@ func TestWebhooks(t *testing.T) {
 		t.Fatalf("webhook got %q", got["/hook"])
 	}
 	if fired.Status != "firing" || fired.Rule != "High CPU" || fired.Host != "web-1" || fired.Value != 97 || fired.Metric != "cpu.usage_pct" ||
-		fired.URL != "https://underdog.example/#/host/web-1" || !strings.Contains(fired.Text, "High CPU") {
+		fired.URL != "https://loggingcamp.example/#/host/web-1" || !strings.Contains(fired.Text, "High CPU") {
 		t.Errorf("firing notice = %+v", fired)
 	}
 	if resolved.Status != "resolved" || resolved.Since != t0.Unix() || resolved.At != t0.Unix()+60 {
@@ -225,7 +225,7 @@ func TestWebhooks(t *testing.T) {
 }
 
 func TestWebhookConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "underdog.yaml")
+	path := filepath.Join(t.TempDir(), "loggingcamp.yaml")
 	os.WriteFile(path, []byte("api_keys: [k]\nalerts:\n  webhooks: ['${TEST_UNSET_HOOK}', 'https://ntfy.example/alerts']\n"), 0o600)
 	cfg, err := LoadConfig(path)
 	if err != nil || len(cfg.Alerts.Webhooks) != 1 || cfg.Alerts.Webhooks[0] != "https://ntfy.example/alerts" {

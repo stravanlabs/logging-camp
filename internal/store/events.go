@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 // An Event marks a moment worth seeing on every chart, such as a deploy,
@@ -19,7 +19,7 @@ type Event struct {
 	Host    string            `json:"host,omitempty"`    // for one host's charts; empty for all
 	Service string            `json:"service,omitempty"` // the app it's about, if any
 	Tags    map[string]string `json:"tags,omitempty"`
-	Auto    bool              `json:"auto,omitempty"` // noticed by underdog rather than sent
+	Auto    bool              `json:"auto,omitempty"` // noticed by Logging Camp rather than sent
 }
 
 // EventKinds are the kinds an event may be sent with. Restarts are only

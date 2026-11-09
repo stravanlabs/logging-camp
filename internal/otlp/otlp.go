@@ -1,5 +1,5 @@
 // Package otlp reads OpenTelemetry log exports (OTLP over HTTP, as
-// protobuf or JSON) into underdog log payloads. It decodes the few
+// protobuf or JSON) into Logging Camp log payloads. It decodes the few
 // messages it needs by hand rather than pulling in the protobuf and gRPC
 // libraries.
 package otlp
@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/scottzirkel/underdog/internal/logparse"
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/logparse"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 var ErrBad = errors.New("malformed OTLP payload")

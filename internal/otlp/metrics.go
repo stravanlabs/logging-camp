@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
-// OpenTelemetry metrics become underdog points:
+// OpenTelemetry metrics become Logging Camp points:
 //
 //   - A gauge, or a sum that can go down, is stored as is.
 //   - A counter (a sum that only goes up) becomes a per-second rate, named

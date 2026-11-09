@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 func TestEventEndpoints(t *testing.T) {

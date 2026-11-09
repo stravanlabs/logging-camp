@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 var jsonHdr = map[string]string{"Content-Type": "application/json"}
@@ -72,7 +72,7 @@ func TestLogAlerts(t *testing.T) {
 		HostDownAfter: 2 * time.Minute,
 		Rules:         []Rule{{Name: "Panics", Logs: "panic", Window: 10 * time.Minute, Op: ">", Threshold: 0}},
 	}
-	a := NewAlerter(cfg, "https://underdog.example", st, srv.logs, quiet)
+	a := NewAlerter(cfg, "https://loggingcamp.example", st, srv.logs, quiet)
 	var sent []string
 	a.notify = func(n Notice) { sent = append(sent, n.Text) }
 	h := srv.Handler()
@@ -108,7 +108,7 @@ func TestLogAlerts(t *testing.T) {
 		t.Error("heartbeat should be quiet while lines arrive")
 	}
 	if len(sent) != 1 || !strings.Contains(sent[0], "3 log lines matched `status:>=500` on api-* in the last 5m (> 2)") ||
-		!strings.Contains(sent[0], "https://underdog.example/#/logs?host=api-%2A&q=status%3A%3E%3D500|open") {
+		!strings.Contains(sent[0], "https://loggingcamp.example/#/logs?host=api-%2A&q=status%3A%3E%3D500|open") {
 		t.Errorf("sent = %q", sent)
 	}
 
@@ -178,7 +178,7 @@ func TestPatternsAndValuesAPI(t *testing.T) {
 
 func loadYAML(t *testing.T, text string) (Config, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "underdog.yaml")
+	path := filepath.Join(t.TempDir(), "loggingcamp.yaml")
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}

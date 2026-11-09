@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/otlp"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/otlp"
 )
 
 func (s *Server) handleLogIngest(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +33,7 @@ func (s *Server) handleLogIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleOTLPLogs accepts OpenTelemetry log exports over HTTP, in protobuf
-// or JSON, so apps can point their OTLP log exporter straight at underdog.
+// or JSON, so apps can point their OTLP log exporter straight at Logging Camp.
 func (s *Server) handleOTLPLogs(w http.ResponseWriter, r *http.Request) {
 	raw, ok := otlpBody(w, r)
 	if !ok {

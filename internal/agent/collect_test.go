@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 // fakeHost builds a host root the way the agent sees one inside a container.

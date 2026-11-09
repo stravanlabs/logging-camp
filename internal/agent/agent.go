@@ -1,5 +1,5 @@
 // Package agent collects host metrics and logs and ships them to an
-// underdog server.
+// Logging Camp server.
 package agent
 
 import (
@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 type Config struct {
-	Server   string // base URL, e.g. https://underdog.internal
+	Server   string // base URL, e.g. https://loggingcamp.internal
 	APIKey   string
 	Interval time.Duration
 	Root     string // host filesystem root, "/" unless containerised
@@ -154,7 +154,7 @@ func post(ctx context.Context, client *http.Client, cfg Config, path string, v a
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	req.Header.Set("User-Agent", "underdog-agent/"+cfg.Version)
+	req.Header.Set("User-Agent", "loggingcamp-agent/"+cfg.Version)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

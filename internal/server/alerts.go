@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/scottzirkel/underdog/internal/logstore"
-	"github.com/scottzirkel/underdog/internal/model"
-	"github.com/scottzirkel/underdog/internal/store"
+	"github.com/stravan-labs/logging-camp/internal/logstore"
+	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/store"
 )
 
 const hostDownRule = "Host down"
@@ -500,7 +500,7 @@ func post(ctx context.Context, d destination, n Notice) error {
 		return errors.New("bad URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "underdog")
+	req.Header.Set("User-Agent", "loggingcamp")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -526,7 +526,7 @@ type TestResult struct {
 // Test sends a test message to every destination at once, so a new
 // webhook can be checked without waiting for an alert.
 func (a *Alerter) Test(ctx context.Context, now time.Time) []TestResult {
-	n := Notice{Status: "test", Rule: "Test", At: now.Unix(), Text: ":wave: Test message from underdog. Alerts will arrive here."}
+	n := Notice{Status: "test", Rule: "Test", At: now.Unix(), Text: ":wave: Test message from Logging Camp. Alerts will arrive here."}
 	if a.publicURL != "" {
 		n.URL = a.publicURL + "/#/alerts"
 	}

@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/scottzirkel/underdog/internal/model"
+	"github.com/stravan-labs/logging-camp/internal/model"
 )
 
 // The trace search box works like the logs one:

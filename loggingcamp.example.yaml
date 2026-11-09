@@ -1,19 +1,19 @@
-# underdog server config. ${VAR} is expanded from the environment, so keep
+# Logging Camp server config. ${VAR} is expanded from the environment, so keep
 # secrets in env vars rather than in this file.
 
 listen: ":8080"
-db: underdog.db           # SQLite file; back it up like any other database
+db: loggingcamp.db        # SQLite file; back it up like any other database
 retention: 168h           # keep 7 days of points
-public_url: ""            # e.g. https://underdog.internal; alert messages link here
+public_url: ""            # e.g. https://loggingcamp.internal; alert messages link here
 
 # Agents and scripts send "Authorization: Bearer <key>". Any key in the list
-# works, which makes rotation painless. UNDERDOG_API_KEY is also accepted.
+# works, which makes rotation painless. LOGGINGCAMP_API_KEY is also accepted.
 api_keys:
-  - ${UNDERDOG_API_KEY}
+  - ${LOGGINGCAMP_API_KEY}
 
 # Logs go in one SQLite file per day, so old days are deleted whole.
 logs:
-  dir: ""                 # default: next to db, e.g. underdog-logs/
+  dir: ""                 # default: next to db, e.g. loggingcamp-logs/
   retention: 168h         # default: the same as retention above
   max_size: ""            # e.g. 20GB; when set, the oldest days go first
   # Mask passwords, tokens, card numbers and the like in lines sent straight
@@ -23,7 +23,7 @@ logs:
 
 # Spans sent over OpenTelemetry. Secrets are masked as logs.redact says.
 traces:
-  dir: ""                 # default: next to db, e.g. underdog-traces/
+  dir: ""                 # default: next to db, e.g. loggingcamp-traces/
   retention: 168h         # default: the same as logs.retention
   max_size: ""            # e.g. 20GB; when set, the oldest days go first
 
@@ -34,10 +34,10 @@ ui:
   password: ""
 
 alerts:
-  slack_webhook: ${UNDERDOG_SLACK_WEBHOOK}
+  slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
   # Each URL gets every alert as JSON, as it fires and as it resolves.
   # Empty entries, such as an unset ${VAR}, are skipped.
-  webhooks: ["${UNDERDOG_ALERT_WEBHOOK}"]
+  webhooks: ["${LOGGINGCAMP_ALERT_WEBHOOK}"]
   host_down_after: 2m     # a host that sends nothing for this long is "down"
   eval_interval: 15s
   rules:

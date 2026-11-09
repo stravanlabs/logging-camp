@@ -1,23 +1,23 @@
-# underdog agent on every node. It reads the node's /proc, /sys and
+# Logging Camp agent on every node. It reads the node's /proc, /sys and
 # filesystems through a read-only mount of / at /host, and ships every pod's
 # logs from /var/log/pods.
 #
 # It runs as root because the kubelet writes pod logs as root with mode 0640.
 # All capabilities are dropped and the container filesystem is read-only, so
 # root here can read the node but not change it. The only writable path is
-# /var/lib/underdog-agent on the node, where it remembers its place in each
+# /var/lib/loggingcamp-agent on the node, where it remembers its place in each
 # log file across restarts.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: underdog-agent
-  namespace: underdog
+  name: loggingcamp-agent
+  namespace: loggingcamp
 spec:
   selector:
-    matchLabels: {app: underdog-agent}
+    matchLabels: {app: loggingcamp-agent}
   template:
     metadata:
-      labels: {app: underdog-agent}
+      labels: {app: loggingcamp-agent}
     spec:
       hostPID: true
       hostNetwork: true
@@ -28,26 +28,26 @@ spec:
         runAsUser: 0
       containers:
         - name: agent
-          image: underdog:latest   # replace with your registry image
+          image: loggingcamp:latest   # replace with your registry image
           args: [agent]
           env:
-            - name: UNDERDOG_SERVER
-              value: http://underdog.underdog.svc.cluster.local:8080
-            - name: UNDERDOG_API_KEY
-              valueFrom: {secretKeyRef: {name: underdog, key: api-key}}
-            - name: UNDERDOG_HOST_ROOT
+            - name: LOGGINGCAMP_SERVER
+              value: http://loggingcamp.loggingcamp.svc.cluster.local:8080
+            - name: LOGGINGCAMP_API_KEY
+              valueFrom: {secretKeyRef: {name: loggingcamp, key: api-key}}
+            - name: LOGGINGCAMP_HOST_ROOT
               value: /host
-            - name: UNDERDOG_HOSTNAME
+            - name: LOGGINGCAMP_HOSTNAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
-            - name: UNDERDOG_TAGS
+            - name: LOGGINGCAMP_TAGS
               value: env=prod,cluster=eks
             # The image has no journalctl, so only pod logs are shipped here.
             # Add node log files as comma-separated globs if you want them.
-            - name: UNDERDOG_LOGS
+            - name: LOGGINGCAMP_LOGS
               value: ""
             # Secrets are masked before lines leave the node. Name any other
             # fields to mask here, such as email,phone.
-            - name: UNDERDOG_REDACT_KEYS
+            - name: LOGGINGCAMP_REDACT_KEYS
               value: ""
           resources:
             requests: {cpu: 10m, memory: 24Mi}
@@ -62,9 +62,9 @@ spec:
               readOnly: true
               mountPropagation: HostToContainer
             - name: state
-              mountPath: /var/lib/underdog-agent
+              mountPath: /var/lib/loggingcamp-agent
       volumes:
         - name: host-root
           hostPath: {path: /}
         - name: state
-          hostPath: {path: /var/lib/underdog-agent, type: DirectoryOrCreate}
+          hostPath: {path: /var/lib/loggingcamp-agent, type: DirectoryOrCreate}
