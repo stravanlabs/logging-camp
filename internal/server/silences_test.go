@@ -185,7 +185,7 @@ func TestWebhooks(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()
-		done := len(got["/hook"]) == 2 && len(got["/slack"]) == 2 && len(got["/flaky"]) == 3
+		done := len(got["/hook"]) == 2 && len(got["/slack"]) == 2 && len(got["/flaky"]) == 3 && len(got["/gone"]) == 2
 		mu.Unlock()
 		if done || time.Now().After(deadline) {
 			break
