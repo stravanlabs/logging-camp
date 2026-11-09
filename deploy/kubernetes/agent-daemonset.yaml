@@ -28,7 +28,7 @@ spec:
         runAsUser: 0
       containers:
         - name: agent
-          image: loggingcamp:latest   # replace with your registry image
+          image: ghcr.io/stravan-labs/logging-camp:latest   # or pin a release, such as :v0.1.0
           args: [agent]
           env:
             - name: LOGGINGCAMP_SERVER

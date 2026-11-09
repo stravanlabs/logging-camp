@@ -25,22 +25,34 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 
 ## Quick start
 
+Download the archive for your CPU from the [latest release](https://github.com/stravan-labs/logging-camp/releases/latest): `linux_amd64` for Intel and AMD, or `linux_arm64` for ARM. Unpack it, then start a server and an agent in two terminals:
+
 ```sh
-make build
 LOGGINGCAMP_API_KEY=dev LOGGINGCAMP_UI_USERNAME=admin LOGGINGCAMP_UI_PASSWORD=dev \
-  ./bin/loggingcamp server   # http://localhost:8080, log in as admin / dev
-./bin/loggingcamp agent --server http://localhost:8080 --api-key dev
+  ./loggingcamp server   # http://localhost:8080, log in as admin / dev
+./loggingcamp agent --server http://localhost:8080 --api-key dev
 ```
 
-Your machine appears on the dashboard within 10 seconds. Its journal shows up under Logs; add `--logs '/var/log/nginx/*.log'` to tail files too. To see what the agent collects without a server, run `./bin/loggingcamp agent --print`.
+Your machine appears on the dashboard within 10 seconds. Its journal shows up under Logs; add `--logs '/var/log/nginx/*.log'` to tail files too. To see what the agent collects without a server, run `./loggingcamp agent --print`.
+
+To build from source instead, install Go and run `make build`. The program lands in `bin/loggingcamp`.
 
 ## Running it for real
 
 | Where | How |
 |---|---|
 | Kubernetes | Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Fill in the API key and the dashboard password in the Secret first. The server won't start until you do. The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root. |
-| Plain Linux servers | Copy the binary to `/usr/local/bin/loggingcamp` and install `deploy/systemd/loggingcamp-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`. |
-| Docker | `make docker`. The image is distroless and runs as non-root. |
+| Plain Linux servers | Copy `loggingcamp` from the release archive to `/usr/local/bin/loggingcamp` and install `deploy/systemd/loggingcamp-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`. |
+| Docker | See the command below. The server keeps its data in `/data`, so mount a volume there. The image works on Intel/AMD and ARM, has no shell, and runs as a non-root user. `make docker` builds it locally. |
+
+To run the server in Docker:
+
+```sh
+docker run -d --name loggingcamp -p 8080:8080 -v loggingcamp:/data \
+  -e LOGGINGCAMP_API_KEY=your-api-key \
+  -e LOGGINGCAMP_UI_USERNAME=admin -e LOGGINGCAMP_UI_PASSWORD=your-password \
+  ghcr.io/stravan-labs/logging-camp server
+```
 
 Run exactly one server per database, because SQLite has a single writer. One small instance handles dozens of hosts easily.
 
@@ -383,8 +395,14 @@ The agent skips noise you'd otherwise filter by hand:
 ## Development
 
 ```sh
-make test     # go vet + go test -race
+make test      # go vet + go test -race
+make notices   # rebuild THIRD_PARTY_NOTICES.txt after changing dependencies
+make dist      # build the release archives into dist/
 ```
+
+Library updates wait a set time after each release, and versions are pinned exactly. See "Updating libraries" in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+To publish a release, push a version tag such as `v0.1.0`. The Release workflow tests the code, then publishes the archives on the Releases page and the Docker image on ghcr.io. A tag with a dash, such as `v0.2.0-rc.1`, becomes a pre-release.
 
 The code is laid out like this:
 
@@ -408,7 +426,7 @@ The code is laid out like this:
 
 ## Contributing
 
-Bug reports, ideas and code changes are welcome. Code changes need a one-time contributor agreement, so they can ship in both the free and hosted versions. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports, ideas and code changes are welcome. Report security problems privately, as [SECURITY.md](SECURITY.md) explains. Code changes need a one-time contributor agreement, so they can ship in both the free and hosted versions. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

@@ -103,7 +103,9 @@ and to Your Contributions.
 
 To agree, add this comment to your pull request:
 
-> I have read the Logging Camp CLA and I agree to it.
+```text
+I have read the Logging Camp CLA and I agree to it.
+```
 
 This agreement is adapted from the Apache Software Foundation Individual
 Contributor License Agreement V2.2.

@@ -71,7 +71,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: server
-          image: loggingcamp:latest   # replace with your registry image
+          image: ghcr.io/stravan-labs/logging-camp:latest   # or pin a release, such as :v0.1.0
           args: [server, --config, /etc/loggingcamp/loggingcamp.yaml]
           env:
             - name: LOGGINGCAMP_API_KEY

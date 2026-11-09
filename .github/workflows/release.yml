@@ -1,0 +1,107 @@
+name: Release
+
+# Pushing a version tag such as v0.1.0 publishes a release:
+# - Linux archives for Intel/AMD and ARM, with SHA256SUMS, on the Releases page.
+# - A Docker image for both CPUs at ghcr.io/stravan-labs/logging-camp.
+# A tag with a dash, such as v0.2.0-rc.1, is marked as a pre-release and
+# doesn't move the image's "latest" tag.
+#
+# Running this workflow by hand builds everything but publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/stravan-labs/logging-camp
+  # The image builder, pinned by digest. Dependabot can't see this one, so
+  # update it by hand under the waiting rule in CONTRIBUTING.md.
+  BUILDKIT_IMAGE: moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+      packages: write # push the image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false # the job that publishes doesn't trust a shared cache
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! printf '%s' "$GITHUB_REF_NAME" | grep -E -q '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              echo "Tags must look like v1.2.3 or v1.2.3-rc.1, not $GITHUB_REF_NAME"
+              exit 1
+            fi
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Vet and test
+        run: make test
+
+      - name: Check the notices file is current
+        run: |
+          make notices
+          git diff --exit-code THIRD_PARTY_NOTICES.txt
+
+      - name: Build the release archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make dist VERSION="$VERSION"
+
+      - name: Set up the image builder
+        run: docker buildx create --use --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE"
+
+      - name: Log in to ghcr.io
+        if: steps.version.outputs.publish == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build the Docker image, and push it for a tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+        run: |
+          set -- --tag "$IMAGE:$VERSION"
+          case "$VERSION" in
+            *-*) ;;
+            *) set -- "$@" --tag "$IMAGE:latest" ;;
+          esac
+          if [ "$PUBLISH" = true ]; then
+            set -- "$@" --push
+          else
+            set -- "$@" --output type=cacheonly
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" "$@" .
+
+      - name: Publish the release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -- --title "$VERSION" --generate-notes --verify-tag --repo "$GITHUB_REPOSITORY"
+          case "$VERSION" in
+            *-*) set -- "$@" --prerelease ;;
+          esac
+          gh release create "$VERSION" dist/*.tar.gz dist/SHA256SUMS "$@"

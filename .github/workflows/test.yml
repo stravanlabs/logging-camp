@@ -1,0 +1,49 @@
+name: Test
+
+# Runs on every push to main and every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      # Actions are pinned to a full commit ID, with the version in a comment.
+      # Dependabot proposes updates after the waiting period in CONTRIBUTING.md.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet and test
+        run: make test
+
+      - name: Check the libraries match go.sum
+        run: go mod verify
+
+      - name: Check the notices file is current
+        run: |
+          make notices
+          git diff --exit-code THIRD_PARTY_NOTICES.txt || {
+            echo "THIRD_PARTY_NOTICES.txt is out of date. Run make notices and commit the result."
+            exit 1
+          }
+
+      - name: Check the release build
+        run: make dist VERSION=ci
