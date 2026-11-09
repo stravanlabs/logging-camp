@@ -225,6 +225,7 @@ func TestWebhooks(t *testing.T) {
 }
 
 func TestWebhookConfig(t *testing.T) {
+	testLogin(t)
 	path := filepath.Join(t.TempDir(), "loggingcamp.yaml")
 	os.WriteFile(path, []byte("api_keys: [k]\nalerts:\n  webhooks: ['${TEST_UNSET_HOOK}', 'https://ntfy.example/alerts']\n"), 0o600)
 	cfg, err := LoadConfig(path)

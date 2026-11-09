@@ -90,7 +90,12 @@ func (c Config) TracesDir() string {
 // UIConfig turns on HTTP basic auth for the dashboard and read API.
 // Leave both empty to run the UI open, e.g. behind a VPN or an
 // authenticating proxy.
+// UIConfig protects the dashboard and read API. Auth is "password" (the
+// default), which needs Username and Password, or "off", for a server that a
+// VPN or a login proxy already protects. LOGGINGCAMP_UI_USERNAME and
+// LOGGINGCAMP_UI_PASSWORD fill in the login when the file leaves it empty.
 type UIConfig struct {
+	Auth     string `yaml:"auth"`
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
 }
@@ -167,6 +172,15 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if k := os.Getenv("LOGGINGCAMP_API_KEY"); k != "" {
 		cfg.APIKeys = append(cfg.APIKeys, k)
+	}
+	if cfg.UI.Username == "" {
+		cfg.UI.Username = os.Getenv("LOGGINGCAMP_UI_USERNAME")
+	}
+	if cfg.UI.Password == "" {
+		cfg.UI.Password = os.Getenv("LOGGINGCAMP_UI_PASSWORD")
+	}
+	if cfg.UI.Auth == "" {
+		cfg.UI.Auth = "password"
 	}
 	def := DefaultConfig()
 	if cfg.Listen == "" {
@@ -263,8 +277,16 @@ func (c Config) validate() error {
 	if len(keys) == 0 {
 		return errors.New("no API keys: set api_keys in the config file or LOGGINGCAMP_API_KEY")
 	}
-	if (c.UI.Username == "") != (c.UI.Password == "") {
-		return errors.New("ui: set both username and password, or neither")
+	switch c.UI.Auth {
+	case "password":
+		if c.UI.Username == "" || c.UI.Password == "" {
+			return errors.New("ui: the dashboard needs a login. Set ui.username and ui.password, " +
+				"or LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD. " +
+				"If a VPN or a login proxy already protects the server, set ui.auth: off instead")
+		}
+	case "off":
+	default:
+		return fmt.Errorf("ui.auth: %q is not password or off", c.UI.Auth)
 	}
 	seen := map[string]bool{}
 	for i, r := range c.Alerts.Rules {

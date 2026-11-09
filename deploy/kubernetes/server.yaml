@@ -12,7 +12,9 @@ metadata:
   namespace: loggingcamp
 type: Opaque
 stringData:
-  api-key: change-me          # openssl rand -hex 24
+  # Fill these in first. The server won't start while either is empty.
+  api-key: ""                 # openssl rand -hex 24
+  ui-password: ""             # the dashboard password for the user "admin"
   slack-webhook: ""
 ---
 apiVersion: v1
@@ -74,6 +76,10 @@ spec:
           env:
             - name: LOGGINGCAMP_API_KEY
               valueFrom: {secretKeyRef: {name: loggingcamp, key: api-key}}
+            - name: LOGGINGCAMP_UI_USERNAME
+              value: admin
+            - name: LOGGINGCAMP_UI_PASSWORD
+              valueFrom: {secretKeyRef: {name: loggingcamp, key: ui-password}}
             - name: LOGGINGCAMP_SLACK_WEBHOOK
               valueFrom: {secretKeyRef: {name: loggingcamp, key: slack-webhook}}
           ports:

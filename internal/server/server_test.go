@@ -45,6 +45,9 @@ func newTestServer(t *testing.T, cfg Config) (*Server, *store.Store) {
 	if cfg.APIKeys == nil {
 		cfg.APIKeys = []string{"secret"}
 	}
+	if cfg.UI == (UIConfig{}) {
+		cfg.UI.Auth = "off" // most tests aren't about the login
+	}
 	if cfg.Alerts.HostDownAfter == 0 {
 		cfg.Alerts.HostDownAfter = 2 * time.Minute
 	}
@@ -52,6 +55,13 @@ func newTestServer(t *testing.T, cfg Config) (*Server, *store.Store) {
 		cfg.Logs.Retention = 7 * 24 * time.Hour
 	}
 	return New(cfg, st, logs, traces, nil, "test", quiet), st
+}
+
+// testLogin gives LoadConfig a dashboard login, for tests about other settings.
+func testLogin(t *testing.T) {
+	t.Helper()
+	t.Setenv("LOGGINGCAMP_UI_USERNAME", "admin")
+	t.Setenv("LOGGINGCAMP_UI_PASSWORD", "pw")
 }
 
 func do(t *testing.T, h http.Handler, method, path string, body io.Reader, hdr map[string]string) *httptest.ResponseRecorder {
@@ -140,6 +150,63 @@ func TestUIAuth(t *testing.T) {
 	}
 }
 
+func TestUIAuthFailsClosed(t *testing.T) {
+	// A config that never went through LoadConfig has no auth mode and no
+	// login. It must not fall open, and an empty login must not match.
+	srv, _ := newTestServer(t, Config{UI: UIConfig{Auth: "password"}})
+	h := srv.Handler()
+	if rec := do(t, h, "GET", "/api/v1/hosts", nil, nil); rec.Code != 401 {
+		t.Errorf("no login configured = %d, want 401", rec.Code)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/hosts", nil)
+	req.SetBasicAuth("", "")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 401 {
+		t.Errorf("empty basic auth = %d, want 401", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/api/v1/hosts", nil, map[string]string{"X-Api-Key": "secret"}); rec.Code != 200 {
+		t.Errorf("api key = %d, want 200", rec.Code)
+	}
+
+	open, _ := newTestServer(t, Config{UI: UIConfig{Auth: "off"}})
+	if rec := do(t, open.Handler(), "GET", "/api/v1/hosts", nil, nil); rec.Code != 200 {
+		t.Errorf("ui.auth off = %d, want 200", rec.Code)
+	}
+}
+
+func TestLoadConfigNeedsLogin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loggingcamp.yaml")
+	t.Setenv("LOGGINGCAMP_API_KEY", "")
+	t.Setenv("LOGGINGCAMP_UI_USERNAME", "")
+	t.Setenv("LOGGINGCAMP_UI_PASSWORD", "")
+
+	os.WriteFile(path, []byte("api_keys: [k]\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "needs a login") {
+		t.Errorf("no login: want an error, got %v", err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nui: {username: admin}\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil {
+		t.Error("username without password: want an error")
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nui: {auth: maybe}\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "not password or off") {
+		t.Errorf("bad auth mode: want an error, got %v", err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\nui: {auth: off}\n"), 0o600)
+	if cfg, err := LoadConfig(path); err != nil || cfg.UI.Auth != "off" {
+		t.Errorf("ui.auth off: cfg.UI=%+v err=%v", cfg.UI, err)
+	}
+
+	os.WriteFile(path, []byte("api_keys: [k]\n"), 0o600)
+	t.Setenv("LOGGINGCAMP_UI_USERNAME", "admin")
+	t.Setenv("LOGGINGCAMP_UI_PASSWORD", "pw")
+	cfg, err := LoadConfig(path)
+	if err != nil || cfg.UI.Auth != "password" || cfg.UI.Username != "admin" || cfg.UI.Password != "pw" {
+		t.Errorf("login from env: cfg.UI=%+v err=%v", cfg.UI, err)
+	}
+}
+
 func TestAlerter(t *testing.T) {
 	_, st := newTestServer(t, Config{})
 	cfg := AlertConfig{
@@ -205,6 +272,7 @@ func TestAlerter(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
+	testLogin(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "loggingcamp.yaml")
 	os.WriteFile(path, []byte(`
@@ -371,6 +439,7 @@ func TestLogEndpoints(t *testing.T) {
 }
 
 func TestLogsConfig(t *testing.T) {
+	testLogin(t)
 	for in, want := range map[string]int64{"20GB": 20e9, "1.5GiB": 1610612736, "500mb": 500e6, "2048": 2048, "10 KB": 10e3} {
 		if got, err := parseSize(in); err != nil || got != want {
 			t.Errorf("parseSize(%q) = %d, %v; want %d", in, got, err, want)

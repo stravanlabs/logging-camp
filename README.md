@@ -27,7 +27,8 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 
 ```sh
 make build
-LOGGINGCAMP_API_KEY=dev ./bin/loggingcamp server   # http://localhost:8080
+LOGGINGCAMP_API_KEY=dev LOGGINGCAMP_UI_USERNAME=admin LOGGINGCAMP_UI_PASSWORD=dev \
+  ./bin/loggingcamp server   # http://localhost:8080, log in as admin / dev
 ./bin/loggingcamp agent --server http://localhost:8080 --api-key dev
 ```
 
@@ -37,7 +38,7 @@ Your machine appears on the dashboard within 10 seconds. Its journal shows up un
 
 | Where | How |
 |---|---|
-| Kubernetes | Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Change the image and the API key first. The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root. |
+| Kubernetes | Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Fill in the API key and the dashboard password in the Secret first. The server won't start until you do. The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root. |
 | Plain Linux servers | Copy the binary to `/usr/local/bin/loggingcamp` and install `deploy/systemd/loggingcamp-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`. |
 | Docker | `make docker`. The image is distroless and runs as non-root. |
 
@@ -52,7 +53,8 @@ Copy `loggingcamp.example.yaml` to `loggingcamp.yaml`, then run `loggingcamp ser
 - `logs.retention` sets how long log lines are kept. It defaults to `retention`. `logs.max_size`, such as `20GB`, caps disk use by deleting the oldest days first.
 - `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
 - `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
-- `ui.username` and `ui.password` turn on basic auth for the dashboard. API keys also work on the read API.
+- `ui.username` and `ui.password` set the login for the dashboard and read API. The server refuses to start without them. `LOGGINGCAMP_UI_USERNAME` and `LOGGINGCAMP_UI_PASSWORD` also work. If a VPN or a login proxy already protects the server, set `ui.auth: off` instead. API keys also work on the read API.
+- Put HTTPS in front of the server, such as a reverse proxy, because the browser sends the dashboard password with every request.
 - `alerts.rules` control alerting, and `alerts.slack_webhook` and `alerts.webhooks` say where alerts go. See [Alerts](#alerts). A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
 - A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
 

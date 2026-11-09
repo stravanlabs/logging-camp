@@ -1,6 +1,7 @@
 # Install: copy the binary to /usr/local/bin/loggingcamp and the config to
 # /etc/loggingcamp/loggingcamp.yaml with db: /var/lib/loggingcamp/loggingcamp.db. Put
-# secrets (LOGGINGCAMP_API_KEY, LOGGINGCAMP_SLACK_WEBHOOK) in
+# secrets (LOGGINGCAMP_API_KEY, LOGGINGCAMP_UI_USERNAME,
+# LOGGINGCAMP_UI_PASSWORD, LOGGINGCAMP_SLACK_WEBHOOK) in
 # /etc/loggingcamp/server.env (mode 0600), then:
 #   systemctl enable --now loggingcamp-server
 [Unit]

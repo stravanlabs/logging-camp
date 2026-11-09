@@ -80,7 +80,10 @@ func (s *Server) Run(ctx context.Context) error {
 	s.log.Info("Logging Camp server listening", "addr", s.cfg.Listen, "db", s.cfg.DB, "retention", s.cfg.Retention,
 		"logs", s.cfg.LogsDir(), "log_retention", s.cfg.Logs.Retention, "log_redact", s.cfg.Logs.Redact != "off",
 		"traces", s.cfg.TracesDir(), "trace_retention", s.cfg.Traces.Retention,
-		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Username != "")
+		"rules", len(s.cfg.Alerts.Rules), "slack", s.cfg.Alerts.SlackWebhook != "", "ui_auth", s.cfg.UI.Auth != "off")
+	if s.cfg.UI.Auth == "off" {
+		s.log.Warn("the dashboard has no login (ui.auth: off). Anyone who can reach this server can read its logs and change its settings")
+	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -216,16 +219,17 @@ func (s *Server) requireKey(next http.Handler) http.Handler {
 	})
 }
 
-// requireUI applies basic auth when it's configured. An API key also works,
-// so scripts can use the read API without the UI password.
+// requireUI asks for the dashboard login unless ui.auth is off. An API key
+// also works, so scripts can use the read API without the UI password. A
+// missing login fails closed: only API keys get in.
 func (s *Server) requireUI(next http.Handler) http.Handler {
-	if s.cfg.UI.Username == "" {
+	if s.cfg.UI.Auth == "off" {
 		return next
 	}
 	user, pass := []byte(s.cfg.UI.Username), []byte(s.cfg.UI.Password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
-		if ok && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
+		if ok && len(user) > 0 && len(pass) > 0 && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
 			next.ServeHTTP(w, r)
 			return
 		}

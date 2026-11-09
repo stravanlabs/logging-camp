@@ -132,6 +132,7 @@ func TestLogAlerts(t *testing.T) {
 }
 
 func TestLogRuleConfig(t *testing.T) {
+	testLogin(t)
 	for _, tc := range []struct {
 		yaml, err string
 	}{

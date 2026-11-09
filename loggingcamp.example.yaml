@@ -27,11 +27,14 @@ traces:
   retention: 168h         # default: the same as logs.retention
   max_size: ""            # e.g. 20GB; when set, the oldest days go first
 
-# Optional basic auth for the dashboard and read API. Leave both empty when
-# the server already sits behind a VPN or an authenticating proxy.
+# The login for the dashboard and read API. The server won't start without
+# one. LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD also work. Put
+# HTTPS in front of the server, because the browser sends the password with
+# every request.
 ui:
-  username: ""
-  password: ""
+  auth: password          # or off, when a VPN or a login proxy already protects it
+  username: admin
+  password: ${LOGGINGCAMP_UI_PASSWORD}
 
 alerts:
   slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
