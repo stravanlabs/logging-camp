@@ -13,11 +13,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stravan-labs/logging-camp/internal/logstore"
@@ -40,8 +42,13 @@ type Server struct {
 	log     *slog.Logger
 	web     fs.FS
 	logins  *loginLimiter
-	version string
-	now     func() time.Time
+	// proxies are the trusted_proxies, and signedInToken the value of the
+	// signed-in cookie; see logins.go.
+	proxies       []netip.Prefix
+	signedInToken string
+	proxyWarning  sync.Once
+	version       string
+	now           func() time.Time
 	// otlpSlots holds one token per OTLP request being read and decoded.
 	otlpSlots chan struct{}
 }
@@ -89,6 +96,10 @@ func New(cfg Config, st *store.Store, logs *logstore.Store, traces *tracestore.S
 		logins:    newLoginLimiter(),
 	}
 	s.alerter.checks = s.checker.Statuses
+	s.proxies, _ = parseProxies(cfg.TrustedProxies) // checked by LoadConfig
+	if cfg.UI.Auth != "off" && cfg.UI.Username != "" && cfg.UI.Password != "" {
+		s.signedInToken = signedInToken(cfg.UI.Username, cfg.UI.Password)
+	}
 	return s
 }
 
@@ -323,17 +334,21 @@ func (s *Server) requireUI(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		addr, now := clientAddr(r), s.now()
-		if wait := s.logins.wait(addr, now); wait > 0 {
+		addr, now, signedIn := s.clientAddr(r), s.now(), s.signedIn(r)
+		if wait := s.logins.wait(addr, now); wait > 0 && !signedIn {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
 			writeError(w, http.StatusTooManyRequests, "too many wrong logins; wait a moment and try again")
 			return
 		}
 		if len(user) > 0 && len(pass) > 0 && subtle.ConstantTimeCompare([]byte(u), user)&subtle.ConstantTimeCompare([]byte(p), pass) == 1 {
+			if !signedIn {
+				s.setSignedIn(w, r)
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
 		s.logins.fail(addr, now)
+		s.warnUntrustedProxy(r)
 		w.Header().Set("WWW-Authenticate", `Basic realm="Logging Camp"`)
 		writeError(w, http.StatusUnauthorized, "authentication required")
 	})

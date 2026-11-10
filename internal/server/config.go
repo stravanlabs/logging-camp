@@ -26,14 +26,18 @@ type Config struct {
 	PublicURL string `yaml:"public_url"`
 	// TLSCert and TLSKey are PEM files. With both set, the server serves
 	// HTTPS itself. Without them, put an HTTPS proxy in front of it.
-	TLSCert string       `yaml:"tls_cert"`
-	TLSKey  string       `yaml:"tls_key"`
-	APIKeys []string     `yaml:"api_keys"`
-	UI      UIConfig     `yaml:"ui"`
-	Alerts  AlertConfig  `yaml:"alerts"`
-	Logs    LogsConfig   `yaml:"logs"`
-	Traces  TracesConfig `yaml:"traces"`
-	Checks  ChecksConfig `yaml:"checks"`
+	TLSCert string `yaml:"tls_cert"`
+	TLSKey  string `yaml:"tls_key"`
+	// TrustedProxies lists the reverse proxies in front of the server, as
+	// addresses or networks. Requests from them name the visitor in
+	// X-Forwarded-For, so the wrong-login limit counts each visitor.
+	TrustedProxies []string     `yaml:"trusted_proxies"`
+	APIKeys        []string     `yaml:"api_keys"`
+	UI             UIConfig     `yaml:"ui"`
+	Alerts         AlertConfig  `yaml:"alerts"`
+	Logs           LogsConfig   `yaml:"logs"`
+	Traces         TracesConfig `yaml:"traces"`
+	Checks         ChecksConfig `yaml:"checks"`
 }
 
 // ChecksConfig controls uptime checks. Private is "on" (the default), which
@@ -289,6 +293,9 @@ func (c Config) validate() error {
 	}
 	if len(keys) == 0 {
 		return errors.New("no API keys: set api_keys in the config file or LOGGINGCAMP_API_KEY")
+	}
+	if _, err := parseProxies(c.TrustedProxies); err != nil {
+		return err
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return errors.New("tls_cert and tls_key go together: set both, or neither")

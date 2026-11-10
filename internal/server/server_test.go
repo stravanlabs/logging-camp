@@ -588,3 +588,113 @@ func TestLogsConfig(t *testing.T) {
 		t.Error("logs.redact: maybe accepted")
 	}
 }
+
+// loginAs sends one dashboard request and returns the response.
+func loginAs(h http.Handler, remote, xff, pass string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "/api/v1/hosts", nil)
+	req.RemoteAddr = remote
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	req.SetBasicAuth("admin", pass)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSignedInBrowserSkipsTheWait(t *testing.T) {
+	srv, _ := newTestServer(t, Config{UI: UIConfig{Auth: "password", Username: "admin", Password: "pw"}})
+	h := srv.Handler()
+	const proxy = "10.0.0.2:5000" // not trusted: everyone shares its address
+
+	rec := loginAs(h, proxy, "", "pw", nil)
+	var cookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == signedInCookie {
+			cookie = c
+		}
+	}
+	if rec.Code != 200 || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("sign in = %d, cookie %+v", rec.Code, cookie)
+	}
+	if again := loginAs(h, proxy, "", "pw", cookie); len(again.Result().Cookies()) != 0 {
+		t.Error("cookie sent again to a browser that already has it")
+	}
+
+	// Someone guesses through the same address until it has to wait.
+	for range loginBurst {
+		loginAs(h, proxy, "", "guess", nil)
+	}
+	if code := loginAs(h, proxy, "", "pw", nil).Code; code != 429 {
+		t.Errorf("right password, no cookie = %d, want 429", code)
+	}
+	if code := loginAs(h, proxy, "", "pw", cookie).Code; code != 200 {
+		t.Errorf("signed-in browser = %d, want 200", code)
+	}
+	// The cookie skips the wait, not the password.
+	if code := loginAs(h, proxy, "", "guess", cookie).Code; code != 401 {
+		t.Errorf("cookie with a wrong password = %d, want 401", code)
+	}
+	forged := &http.Cookie{Name: signedInCookie, Value: "made-up"}
+	if code := loginAs(h, proxy, "", "pw", forged).Code; code != 429 {
+		t.Errorf("made-up cookie = %d, want 429", code)
+	}
+	// A restart, or a new password, retires old cookies.
+	other, _ := newTestServer(t, Config{UI: UIConfig{Auth: "password", Username: "admin", Password: "pw"}})
+	if other.signedInToken == srv.signedInToken {
+		t.Error("two servers made the same cookie")
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	srv, _ := newTestServer(t, Config{UI: UIConfig{Auth: "password", Username: "admin", Password: "pw"}, TrustedProxies: []string{"10.0.0.0/8"}})
+	var logs bytes.Buffer
+	srv.log = slog.New(slog.NewTextHandler(&logs, nil))
+	h := srv.Handler()
+	const proxy = "10.0.0.2:5000"
+
+	for range loginBurst {
+		loginAs(h, proxy, "203.0.113.5", "guess", nil)
+	}
+	for _, c := range []struct {
+		name, xff string
+		want      int
+	}{
+		{"the guesser", "203.0.113.5", 429},
+		{"another visitor through the same proxy", "203.0.113.6", 200},
+		{"the guesser naming someone else first", "203.0.113.6, 203.0.113.5", 429},
+		{"a visitor behind two of our proxies", "203.0.113.6, 10.0.0.3", 200},
+	} {
+		if code := loginAs(h, proxy, c.xff, "pw", nil).Code; code != c.want {
+			t.Errorf("%s (X-Forwarded-For %q) = %d, want %d", c.name, c.xff, code, c.want)
+		}
+	}
+
+	// From an address that isn't a trusted proxy, X-Forwarded-For is ignored,
+	// so changing it doesn't escape the wait.
+	for i := range loginBurst {
+		loginAs(h, "198.51.100.9:5000", "203.0.113."+strconv.Itoa(100+i), "guess", nil)
+	}
+	if code := loginAs(h, "198.51.100.9:5000", "203.0.113.200", "pw", nil).Code; code != 429 {
+		t.Errorf("untrusted sender changing X-Forwarded-For = %d, want 429", code)
+	}
+	if n := strings.Count(logs.String(), "isn't in trusted_proxies"); n != 1 {
+		t.Errorf("untrusted proxy warning logged %d times, want once", n)
+	}
+}
+
+func TestTrustedProxiesConfig(t *testing.T) {
+	testLogin(t)
+	path := filepath.Join(t.TempDir(), "loggingcamp.yaml")
+	os.WriteFile(path, []byte("api_keys: [k]\ntrusted_proxies: [10.0.0.2, 10.0.0.0/8, 'fd00::/8', '::ffff:192.0.2.1']\n"), 0o600)
+	if _, err := LoadConfig(path); err != nil {
+		t.Errorf("good proxies: %v", err)
+	}
+	os.WriteFile(path, []byte("api_keys: [k]\ntrusted_proxies: [my-proxy]\n"), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
+		t.Errorf("bad proxy: want an error, got %v", err)
+	}
+}

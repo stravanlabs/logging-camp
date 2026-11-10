@@ -12,6 +12,11 @@ public_url: ""            # e.g. https://loggingcamp.internal; alert messages li
 tls_cert: ""
 tls_key: ""
 
+# Reverse proxies in front of the server, as addresses or networks such as
+# 10.0.0.0/8. Their X-Forwarded-For header names each visitor, so the
+# wrong-login limit counts visitors one by one instead of the proxy as one.
+trusted_proxies: []
+
 # Agents and scripts send "Authorization: Bearer <key>". Any key in the list
 # works, which makes rotation painless. LOGGINGCAMP_API_KEY is also accepted.
 api_keys:
@@ -37,7 +42,8 @@ traces:
 # one. LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD also work. Use
 # HTTPS (see tls_cert above), because the browser sends the password with
 # every request. After 10 wrong logins from one address, the server allows one
-# more try every 6 seconds. Pick a password of 12 characters or more.
+# more try every 6 seconds; a browser that has signed in skips the wait. Pick
+# a password of 12 characters or more.
 ui:
   auth: password          # or off, when a VPN or a login proxy already protects it
   username: admin

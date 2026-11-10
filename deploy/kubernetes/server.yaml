@@ -30,6 +30,9 @@ data:
     logs:
       max_size: 15GB          # leave room on the 20Gi volume for metrics
     api_keys: ["${LOGGINGCAMP_API_KEY}"]
+    # The ingress controller's pod network, so the wrong-login limit sees
+    # each visitor's own address. Find it with: kubectl get pods -o wide
+    # trusted_proxies: [10.244.0.0/16]
     alerts:
       slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
       host_down_after: 2m
