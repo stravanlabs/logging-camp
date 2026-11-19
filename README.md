@@ -37,6 +37,29 @@ Your machine appears on the dashboard within 10 seconds. Its journal shows up un
 
 To build from source instead, install Go and run `make build`. The program lands in `bin/loggingcamp`.
 
+### On Windows
+
+Install [Go](https://go.dev/dl/), then double-click `run-windows.cmd` (or run it in a terminal). The first run builds `bin\loggingcamp.exe`, asks you to choose a dashboard username and password, generates an API key and prints it (both are stored encrypted with Windows DPAPI under `%LOCALAPPDATA%\LoggingCamp`, readable only by your Windows user), starts the server on `127.0.0.1:8080`, starts the agent in the background and opens the dashboard. The wrapper lives in `run-windows.cmd` and `scripts\`; nothing in it changes how Logging Camp runs on Linux.
+
+| Command | What it does |
+|---|---|
+| `run-windows.cmd -Command status` | Shows whether the server and agent are running, whether the login works, and when each host last sent data. |
+| `-Command show` | Prints the username and API key, ready to copy. |
+| `-Command reset-login` | Chooses a new username and password. |
+| `-Command agent`, `-Command stop-agent` | Starts or stops only the background agent. `-NoAgent` runs the server alone. |
+| `-Command install-service`, `-Command uninstall-service` | Runs the server and agent as Windows services that start at boot and restart after a crash. Needs an elevated terminal. They keep their files in `C:\ProgramData\LoggingCamp` and run as SYSTEM, so rerun `install-service` after changing the login, the options or the build. |
+
+Other options: `-Config` (your own `loggingcamp.yaml`; the wrapper still supplies the login and API key), `-Listen`, `-DataDir`, `-Rebuild`, `-NoBrowser`. Before it starts, the wrapper checks that the port is free, the config file exists, Go is new enough to build, and the disk has room. The agent's own log, `agent.log`, rotates at 5 MB.
+
+On Windows the agent reports:
+
+- CPU in total and per core, memory, commit charge, the page file (as `swap.*`), used space and throughput for each fixed drive, network throughput, and counts of processes, threads and handles. There is no load average or inode count on Windows.
+- Windows services you name with `-Services 'Spooler,W32Time'`, as `service.running` (1 or 0). A name that doesn't exist reports nothing.
+- Event Log entries from the channels in `-EventLogs` (default `Application,System`; `off` stops it), at `-EventLevel warning` (default; critical, error and warning), `info` or `all`. The first run starts from the newest entry, and a restart resumes where it stopped. The Security channel needs an elevated terminal.
+- Log files that match `-AgentLogs 'C:\app\logs\*.log'`.
+
+These settings reach the agent as `LOGGINGCAMP_WIN_EVENTS`, `LOGGINGCAMP_WIN_EVENT_LEVEL`, `LOGGINGCAMP_WIN_SERVICES` and `LOGGINGCAMP_WIN_PERCORE` (`off` drops the per-core series), so an agent you start yourself can use them too.
+
 ## Running it for real
 
 | Where | How |

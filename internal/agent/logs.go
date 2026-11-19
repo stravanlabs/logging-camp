@@ -35,6 +35,8 @@ type logShipper struct {
 	specs   []fileSpec
 	tails   map[string]*tail
 	journal *journal
+	extra   []logSource        // platform sources, such as the Windows Event Log
+	polledX []logSource        // the extra sources the current batch came from
 	redact  *logparse.Redactor // nil when masking is off
 	state   *agentState
 	scanned time.Time
@@ -101,7 +103,8 @@ func newLogShipper(cfg Config, host string, client *http.Client, log *slog.Logge
 		}
 	}
 
-	if len(s.specs) == 0 && !useJournal {
+	s.extra = platformLogSources(cfg, log)
+	if len(s.specs) == 0 && !useJournal && len(s.extra) == 0 {
 		return nil
 	}
 	s.state = loadState(cfg.StateDir, log)
@@ -143,6 +146,9 @@ func (s *logShipper) run(ctx context.Context) {
 	defer s.saveState(true)
 	if s.journal != nil {
 		go s.journal.run(ctx)
+	}
+	for _, x := range s.extra {
+		go x.run(ctx)
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -190,6 +196,9 @@ func (s *logShipper) run(ctx context.Context) {
 				}
 				if fromJournal {
 					s.journal.commit()
+				}
+				for _, x := range s.polledX {
+					x.commit()
 				}
 				s.count(now, batch)
 				if len(batch) < maxLogBatch {
@@ -301,6 +310,16 @@ func (s *logShipper) collect(now time.Time) (batch []model.LogLine, polled []*ta
 		if lines := s.journal.poll(maxLogBatch-len(batch), maxLogBatchBytes-size); len(lines) > 0 {
 			batch = append(batch, lines...)
 			fromJournal = true
+		}
+	}
+	s.polledX = s.polledX[:0]
+	for _, x := range s.extra {
+		if len(batch) >= maxLogBatch || size >= maxLogBatchBytes {
+			break
+		}
+		if lines := x.poll(maxLogBatch-len(batch), maxLogBatchBytes-size); len(lines) > 0 {
+			batch = append(batch, lines...)
+			s.polledX = append(s.polledX, x)
 		}
 	}
 	return batch, polled, fromJournal

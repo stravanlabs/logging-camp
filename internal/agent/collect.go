@@ -24,6 +24,7 @@ type Collector struct {
 	hasCPU   bool
 	prevDisk map[string]diskCounters
 	prevNet  map[string]netCounters
+	plat     platformState // Windows collectors' state; empty elsewhere
 }
 
 func NewCollector(root string) *Collector {
@@ -137,6 +138,11 @@ func (c *Collector) Collect(now time.Time) []model.Point {
 		c.prevNet = nics
 	}
 
+	// A mounted host root means the machine is a Linux host seen from a
+	// container, so the native Windows collectors don't apply.
+	if c.Root == "/" {
+		c.platformCollect(add, dt, haveRate)
+	}
 	return pts
 }
 
@@ -165,6 +171,9 @@ func (c *Collector) Meta(version string) *model.HostMeta {
 				m.CPUs++
 			}
 		}
+	}
+	if c.Root == "/" {
+		platformMeta(m)
 	}
 	return m
 }

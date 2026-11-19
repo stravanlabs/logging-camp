@@ -51,6 +51,8 @@ func main() {
 		err = runServer(ctx, os.Args[2:], log)
 	case "agent":
 		err = runAgent(ctx, os.Args[2:], log)
+	case "service-run": // Windows services; see service_windows.go
+		err = runService(ctx, os.Args[2:], log)
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	case "help", "-h", "--help":
