@@ -41,6 +41,6 @@ Pin exact versions, so a build always uses what was reviewed:
 
 - Go libraries are pinned by `go.sum`, and the Go version by the `toolchain` line in `go.mod`.
 - GitHub Actions are pinned by full commit ID, with the version in a comment.
-- Docker images are pinned by digest, as in `golang:1.27.3@sha256:…`.
+- Docker images are pinned by digest, as in `golang:1.27.4@sha256:…`.
 
 Before adding a new library, check that the standard library can't do the job. Its license must be MIT, BSD, ISC or Apache 2.0. Ask first if it's anything else.
