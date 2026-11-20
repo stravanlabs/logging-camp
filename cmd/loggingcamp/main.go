@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -120,7 +121,7 @@ func runAgent(ctx context.Context, args []string, log *slog.Logger) error {
 	logs := fs.String("logs", env("LOGGINGCAMP_LOGS", ""), "log files to tail, as comma-separated globs, e.g. /var/log/nginx/*.log (env LOGGINGCAMP_LOGS)")
 	journal := fs.String("journal", env("LOGGINGCAMP_JOURNAL", "auto"), "read the systemd journal: auto, on or off (env LOGGINGCAMP_JOURNAL)")
 	podLogs := fs.String("pod-logs", env("LOGGINGCAMP_POD_LOGS", "auto"), "read Kubernetes pod logs from /var/log/pods: auto, on or off (env LOGGINGCAMP_POD_LOGS)")
-	stateDir := fs.String("state-dir", env("LOGGINGCAMP_STATE_DIR", firstPath(os.Getenv("STATE_DIRECTORY"), "/var/lib/loggingcamp-agent")), "where to remember log positions across restarts (env LOGGINGCAMP_STATE_DIR)")
+	stateDir := fs.String("state-dir", env("LOGGINGCAMP_STATE_DIR", firstPath(os.Getenv("STATE_DIRECTORY"), defaultStateDir())), "where to remember log positions across restarts (env LOGGINGCAMP_STATE_DIR)")
 	redact := fs.String("redact", env("LOGGINGCAMP_REDACT", "on"), "mask passwords, tokens, keys and card numbers in logs before sending: on or off (env LOGGINGCAMP_REDACT)")
 	redactKeys := fs.String("redact-keys", env("LOGGINGCAMP_REDACT_KEYS", ""), "more field names to mask, e.g. email,phone (env LOGGINGCAMP_REDACT_KEYS)")
 	print := fs.Bool("print", false, "collect one batch of metrics, print it as JSON and exit")
@@ -169,6 +170,25 @@ func firstPath(list, fallback string) string {
 		return p
 	}
 	return fallback
+}
+
+// defaultStateDir is where the agent remembers log positions when neither a
+// flag, an env var nor systemd says where. Root uses /var/lib, like any system
+// service. Anyone else, such as a person trying the agent from a shell, uses
+// their own state folder, so the first run doesn't warn about a folder in
+// /var/lib it isn't allowed to create.
+func defaultStateDir() string {
+	const system = "/var/lib/loggingcamp-agent"
+	if os.Geteuid() == 0 {
+		return system
+	}
+	if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
+		return filepath.Join(d, "loggingcamp-agent")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".local", "state", "loggingcamp-agent")
+	}
+	return system
 }
 
 func durationEnv(key string, fallback time.Duration) time.Duration {

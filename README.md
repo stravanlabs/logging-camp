@@ -88,7 +88,7 @@ The agent takes flags or env vars. Run `loggingcamp agent -h` for the full list.
 | `--logs` | `LOGGINGCAMP_LOGS` | none, e.g. `/var/log/nginx/*.log,/var/www/app/storage/logs/*.log` |
 | `--journal` | `LOGGINGCAMP_JOURNAL` | `auto`: on when `journalctl` exists |
 | `--pod-logs` | `LOGGINGCAMP_POD_LOGS` | `auto`: on when `/var/log/pods` exists |
-| `--state-dir` | `LOGGINGCAMP_STATE_DIR` | `$STATE_DIRECTORY`, else `/var/lib/loggingcamp-agent` |
+| `--state-dir` | `LOGGINGCAMP_STATE_DIR` | `$STATE_DIRECTORY`, else `/var/lib/loggingcamp-agent` as root, or `~/.local/state/loggingcamp-agent` for anyone else |
 | `--redact` | `LOGGINGCAMP_REDACT` | `on`: mask secrets before shipping. `off` ships lines as written. |
 | `--redact-keys` | `LOGGINGCAMP_REDACT_KEYS` | none, e.g. `email,phone`: more field names to mask |
 
