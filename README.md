@@ -2,6 +2,11 @@
 
 Self-hosted monitoring that fits in one binary. You get host metrics, log search, traces, dashboards and Slack alerts, with no sales calls and nothing to set up.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hosts-dark.png">
+  <img src="docs/screenshots/hosts-light.png" alt="The Hosts page: six hosts with live CPU, memory, disk and load, one firing alert, and two pinned charts with deploy markers.">
+</picture>
+
 - **Agent.** Reads CPU, memory, swap, load, disk space, disk I/O and network from `/proc` every 10 seconds. It buffers points while the server is unreachable. It also ships log files, the systemd journal and Kubernetes pod logs.
 - **Server.** Stores points in one SQLite file, and logs and traces in one SQLite file per day. It serves the dashboard and a JSON API, and evaluates alert rules.
 - **Dashboard.** Shows a host list with live meters, a page of charts per host, an Explore view for any metric, a Logs page with search and live tail, a Traces page, an Uptime page, and an alerts page. Light and dark themes are included.
@@ -128,7 +133,7 @@ Every chart draws a dashed line where something changed, and its tooltip names i
 - **Restarts.** A host whose uptime goes back to zero is marked as restarted, on its own charts.
 - **New versions.** An app that sends OpenTelemetry logs or traces with `service.version` is marked as deployed when the version changes, per service and environment. The first version seen is only recorded.
 
-Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart.
+Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart. An event that names a `service` but no `host` shows on every chart except those for a single host, such as a host's page.
 
 ```sh
 curl -X POST https://loggingcamp.internal/api/v1/events \
@@ -142,6 +147,11 @@ Events are kept as long as metrics.
 ## Logs
 
 The Logs page searches every line from every host. It shows a volume chart split by level, and tails new lines live.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logs-dark.png">
+  <img src="docs/screenshots/logs-light.png" alt="The Logs page showing errors and warnings grouped into patterns, with a burst of new checkout errors between two deploys.">
+</picture>
 
 - **Filters.** Host and source take globs such as `web-*` or `*nginx*`. Levels are error, warn, info, debug, and "no level" for lines without one.
 - **Fields.** Each line shows its key fields next to the message. Expanding a line lists all of them, each with Filter and Exclude buttons, plus the lines around it from the same file. Copy as JSON copies the whole line.
@@ -170,6 +180,11 @@ Saved searches, alerts and pinned charts can name a pattern, and they keep worki
 - When a saved search's pattern has had no lines for a day, the Alerts and Logs pages say so. The app may have changed how it writes the line; pick the pattern again from a recent line.
 
 ### Logs and metrics together
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/host-dark.png">
+  <img src="docs/screenshots/host-light.png" alt="A host's page: its log volume and most common errors above its CPU and load charts, with deploys and error marks on each chart.">
+</picture>
 
 - A host's page has a Logs panel with its log volume and its most common problems.
 - Error and warning lines show as marks along the bottom of every chart on that page.
