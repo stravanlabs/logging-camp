@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
 )
 
 // The search box understands fields as well as words:

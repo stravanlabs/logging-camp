@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
 )
 
 // Every line belongs to a pattern: its message with the numbers, IDs, times

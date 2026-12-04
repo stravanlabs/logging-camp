@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // An Event marks a moment worth seeing on every chart, such as a deploy,

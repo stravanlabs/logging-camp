@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
 )
 
 // A pattern's ID is a hash of its text, so when an upgrade changes the

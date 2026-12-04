@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
-	"github.com/stravan-labs/logging-camp/internal/logstore"
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/logstore"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/store"
 )
 
 func TestMovePatterns(t *testing.T) {

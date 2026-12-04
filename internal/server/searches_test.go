@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 var jsonHdr = map[string]string{"Content-Type": "application/json"}

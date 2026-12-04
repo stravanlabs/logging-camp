@@ -20,7 +20,7 @@ RUN mkdir /data
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.title="Logging Camp" \
       org.opencontainers.image.description="Self-hosted monitoring in one binary: host metrics, logs, traces, uptime checks and alerts." \
-      org.opencontainers.image.source="https://github.com/stravan-labs/logging-camp" \
+      org.opencontainers.image.source="https://github.com/stravanlabs/logging-camp" \
       org.opencontainers.image.licenses="Elastic-2.0"
 COPY LICENSE THIRD_PARTY_NOTICES.txt /usr/share/doc/loggingcamp/
 COPY --from=build /loggingcamp /loggingcamp

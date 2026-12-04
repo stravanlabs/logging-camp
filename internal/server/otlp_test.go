@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/store"
-	"github.com/stravan-labs/logging-camp/internal/tracestore"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/tracestore"
 )
 
 func TestOTLPMetrics(t *testing.T) {

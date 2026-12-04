@@ -15,13 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/agent"
-	"github.com/stravan-labs/logging-camp/internal/logstore"
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/server"
-	"github.com/stravan-labs/logging-camp/internal/store"
-	"github.com/stravan-labs/logging-camp/internal/tracestore"
-	"github.com/stravan-labs/logging-camp/web"
+	"github.com/stravanlabs/logging-camp/internal/agent"
+	"github.com/stravanlabs/logging-camp/internal/logstore"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/server"
+	"github.com/stravanlabs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/tracestore"
+	"github.com/stravanlabs/logging-camp/web"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".

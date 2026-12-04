@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // OpenTelemetry metrics become Logging Camp points:

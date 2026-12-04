@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // Collector reads host metrics from procfs. Root is the host's filesystem

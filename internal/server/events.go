@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/store"
 )
 
 // Events are the markers on every chart: deploys sent from CI, plus host

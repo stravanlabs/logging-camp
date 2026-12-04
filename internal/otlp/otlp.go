@@ -17,8 +17,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 var ErrBad = errors.New("malformed OTLP payload")

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logstore"
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/otlp"
+	"github.com/stravanlabs/logging-camp/internal/logstore"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/otlp"
 )
 
 func (s *Server) handleLogIngest(w http.ResponseWriter, r *http.Request) {

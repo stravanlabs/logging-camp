@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // fakeHost builds a host root the way the agent sees one inside a container.

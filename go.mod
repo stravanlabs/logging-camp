@@ -1,4 +1,4 @@
-module github.com/stravan-labs/logging-camp
+module github.com/stravanlabs/logging-camp
 
 go 1.27.0
 

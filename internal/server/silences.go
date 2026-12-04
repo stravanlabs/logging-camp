@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/store"
 )
 
 // maxSilence is the longest a rule can be muted. Anything longer should be

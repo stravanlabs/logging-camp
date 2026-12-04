@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a version tag such as v0.1.0 publishes a release:
 # - Linux archives for Intel/AMD and ARM, with SHA256SUMS, on the Releases page.
-# - A Docker image for both CPUs at ghcr.io/stravan-labs/logging-camp.
+# - A Docker image for both CPUs at ghcr.io/stravanlabs/logging-camp.
 # A tag with a dash, such as v0.2.0-rc.1, is marked as a pre-release and
 # doesn't move the image's "latest" tag.
 #
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/stravan-labs/logging-camp
+  IMAGE: ghcr.io/stravanlabs/logging-camp
   # The image builder, pinned by digest. Dependabot can't see this one, so
   # update it by hand under the waiting rule in CONTRIBUTING.md.
   BUILDKIT_IMAGE: moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c

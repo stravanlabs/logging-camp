@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 type Config struct {

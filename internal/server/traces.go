@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/stravan-labs/logging-camp/internal/tracestore"
+	"github.com/stravanlabs/logging-camp/internal/tracestore"
 )
 
 // traceQuery reads q (the search) and the time range, the same way the

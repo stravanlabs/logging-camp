@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // journal follows the systemd journal through journalctl, the only stable

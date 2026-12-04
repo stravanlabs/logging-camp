@@ -30,7 +30,7 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 
 ## Quick start
 
-Download the archive for your CPU from the [latest release](https://github.com/stravan-labs/logging-camp/releases/latest): `linux_amd64` for Intel and AMD, or `linux_arm64` for ARM. Unpack it, then start a server and an agent in two terminals:
+Download the archive for your CPU from the [latest release](https://github.com/stravanlabs/logging-camp/releases/latest): `linux_amd64` for Intel and AMD, or `linux_arm64` for ARM. Unpack it, then start a server and an agent in two terminals:
 
 ```sh
 LOGGINGCAMP_API_KEY=dev LOGGINGCAMP_UI_USERNAME=admin LOGGINGCAMP_UI_PASSWORD=dev \
@@ -56,7 +56,7 @@ To run the server in Docker:
 docker run -d --name loggingcamp -p 8080:8080 -v loggingcamp:/data \
   -e LOGGINGCAMP_API_KEY=your-api-key \
   -e LOGGINGCAMP_UI_USERNAME=admin -e LOGGINGCAMP_UI_PASSWORD=your-password \
-  ghcr.io/stravan-labs/logging-camp server
+  ghcr.io/stravanlabs/logging-camp server
 ```
 
 Run exactly one server per database, because SQLite has a single writer. One small instance handles dozens of hosts easily.

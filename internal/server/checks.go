@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/store"
 )
 
 // Uptime checks run from the server: an HTTP(S) GET, or a TCP connect for

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 var now = time.Unix(1_792_000_000, 0).UTC()

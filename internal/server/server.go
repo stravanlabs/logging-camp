@@ -22,11 +22,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logstore"
-	"github.com/stravan-labs/logging-camp/internal/model"
-	"github.com/stravan-labs/logging-camp/internal/otlp"
-	"github.com/stravan-labs/logging-camp/internal/store"
-	"github.com/stravan-labs/logging-camp/internal/tracestore"
+	"github.com/stravanlabs/logging-camp/internal/logstore"
+	"github.com/stravanlabs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/otlp"
+	"github.com/stravanlabs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/tracestore"
 )
 
 const maxIngestBytes = 16 << 20

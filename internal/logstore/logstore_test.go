@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/model"
+	"github.com/stravanlabs/logging-camp/internal/model"
 )
 
 // noon on 2026-10-21 UTC, so "yesterday" is a different day file.

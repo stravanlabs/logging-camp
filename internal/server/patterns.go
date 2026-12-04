@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stravan-labs/logging-camp/internal/logparse"
-	"github.com/stravan-labs/logging-camp/internal/logstore"
-	"github.com/stravan-labs/logging-camp/internal/store"
+	"github.com/stravanlabs/logging-camp/internal/logparse"
+	"github.com/stravanlabs/logging-camp/internal/logstore"
+	"github.com/stravanlabs/logging-camp/internal/store"
 )
 
 // Saved searches and pins name log patterns by ID, and a pattern's ID
