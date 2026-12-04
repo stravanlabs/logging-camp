@@ -327,6 +327,7 @@ Masking is a safety net, not a guarantee. It can't catch a secret written as pla
 - On first start it begins at the end of each file, so it doesn't flood the server with history. Files that appear later are read from the start.
 - It remembers its place in every file and in the journal. After a restart or a server outage it picks up where it left off, so nothing is missed. After a crash, the last few seconds of lines may be sent twice.
 - It follows rotated and truncated files, and skips compressed ones.
+- It warns once in its own output when it can't open a log file or folder, such as a folder inside a home folder that only its owner may open. It ships the file once it can read it.
 - It joins stack traces and other multi-line entries into one line.
 - It works out each line's level from fields, `[ERROR]`-style tags, PHP and Python errors, and HTTP status codes.
 - Pod logs get the source `namespace/container` and the tags `namespace`, `pod` and `container`. Journal lines get the program name as their source and a `unit` tag.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -39,6 +40,7 @@ type logShipper struct {
 	state   *agentState
 	scanned time.Time
 	started bool
+	warned  map[string]bool // paths already warned about, so each warns once
 
 	mu     sync.Mutex
 	counts []shipped
@@ -205,6 +207,9 @@ func (s *logShipper) run(ctx context.Context) {
 func (s *logShipper) scan(now time.Time) {
 	for _, sp := range s.specs {
 		paths, _ := filepath.Glob(sp.glob)
+		if len(paths) == 0 {
+			s.checkFolder(sp.glob)
+		}
 		for _, p := range paths {
 			if _, ok := s.tails[p]; ok || compressed(p) {
 				continue
@@ -216,13 +221,55 @@ func (s *logShipper) scan(now time.Time) {
 			} else {
 				err = t.open(s.skipHistory(p), now)
 			}
-			if err == nil {
+			switch {
+			case err == nil:
 				s.tails[p] = t
+				delete(s.warned, p)
+			case !errors.Is(err, errNotRegular) && !errors.Is(err, fs.ErrNotExist):
+				s.warnOnce(p, "can't open a log file, so it isn't shipped", err)
 			}
 		}
 	}
 	s.started = true
 	s.scanned = now
+}
+
+// checkFolder warns when the folder a glob looks in can't be opened.
+// filepath.Glob skips such folders without an error, so a permission
+// problem would otherwise look like a folder with no logs in it yet. A
+// folder that doesn't exist stays quiet: its logs may simply not be
+// written yet.
+func (s *logShipper) checkFolder(glob string) {
+	dir := filepath.Dir(glob)
+	for strings.ContainsAny(dir, `*?[\`) {
+		dir = filepath.Dir(dir)
+	}
+	f, err := os.Open(dir)
+	if err == nil {
+		f.Close()
+		delete(s.warned, dir)
+		return
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		s.warnOnce(dir, "can't open a log folder, so its files aren't shipped", err)
+	}
+}
+
+// warnOnce logs a problem with a path the first time it's seen, so a file
+// the agent may not read doesn't fill its log on every scan.
+func (s *logShipper) warnOnce(path, msg string, err error) {
+	if s.warned[path] {
+		return
+	}
+	if s.warned == nil {
+		s.warned = map[string]bool{}
+	}
+	s.warned[path] = true
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	s.log.Warn(msg, "path", s.hostPath(path), "err", err)
 }
 
 // skipHistory decides whether to start a newly found file at its end. On
@@ -240,12 +287,17 @@ func (s *logShipper) skipHistory(path string) bool {
 	return err != nil || !fi.ModTime().After(s.state.SavedAt)
 }
 
-func (s *logShipper) newTail(path string, cri bool) *tail {
-	// The source is the path as the host sees it, without the mount prefix.
-	t := &tail{path: path, cri: cri, source: path}
+// hostPath gives a path as the host sees it, without the mount prefix of
+// an agent running in a container.
+func (s *logShipper) hostPath(path string) string {
 	if root := filepath.Clean(s.cfg.Root); root != "/" && root != "." {
-		t.source = "/" + strings.TrimPrefix(strings.TrimPrefix(path, root), "/")
+		return "/" + strings.TrimPrefix(strings.TrimPrefix(path, root), "/")
 	}
+	return path
+}
+
+func (s *logShipper) newTail(path string, cri bool) *tail {
+	t := &tail{path: path, cri: cri, source: s.hostPath(path)}
 	if cri {
 		// /var/log/pods/<namespace>_<pod>_<uid>/<container>/<restart>.log
 		container := filepath.Base(filepath.Dir(path))

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -214,6 +215,53 @@ func TestShipperStateAndCounts(t *testing.T) {
 	batch, _, _ = s2.collect(now.Add(3 * time.Second))
 	if got := strings.Join(messages(batch), "|"); got != "while stopped" {
 		t.Errorf("after restart = %q", got)
+	}
+}
+
+// A log the agent may not read is skipped with one warning, not in
+// silence, so a permission problem doesn't look like a quiet app.
+func TestShipperWarnsAboutLogsItCantRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read anything, so nothing is locked out")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	os.MkdirAll(locked, 0o755)
+	appendFile(t, filepath.Join(locked, "app.log"), "hidden\n")
+	secret := filepath.Join(dir, "open", "secret.log")
+	os.MkdirAll(filepath.Dir(secret), 0o755)
+	appendFile(t, secret, "hidden\n")
+	os.Chmod(locked, 0o000)
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	os.Chmod(secret, 0o000)
+
+	var out bytes.Buffer
+	cfg := Config{Root: "/", Journal: "off", PodLogs: "off", StateDir: filepath.Join(dir, "state"), Logs: []string{
+		filepath.Join(locked, "*.log"),
+		filepath.Join(dir, "open", "*.log"),
+		filepath.Join(dir, "not-yet", "*.log"),
+	}}
+	s := newLogShipper(cfg, "web-1", nil, slog.New(slog.NewTextHandler(&out, nil)))
+	now := time.Now()
+	s.scan(now)
+	s.scan(now.Add(scanEvery))
+
+	got := out.String()
+	if strings.Count(got, "can't open a log folder") != 1 || !strings.Contains(got, "path="+locked) {
+		t.Errorf("want one warning about the locked folder, got:\n%s", got)
+	}
+	if strings.Count(got, "can't open a log file") != 1 || !strings.Contains(got, "path="+secret) {
+		t.Errorf("want one warning about the locked file, got:\n%s", got)
+	}
+	if strings.Contains(got, "not-yet") {
+		t.Errorf("a folder that doesn't exist yet should stay quiet, got:\n%s", got)
+	}
+
+	// Once the agent may read the file, it ships it.
+	os.Chmod(secret, 0o644)
+	s.scan(now.Add(2 * scanEvery))
+	if _, ok := s.tails[secret]; !ok {
+		t.Errorf("the file should be tailed once it can be read")
 	}
 }
 
