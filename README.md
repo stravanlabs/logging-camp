@@ -1,6 +1,6 @@
 # Logging Camp
 
-Self-hosted monitoring that fits in one binary. You get host metrics, log search, traces, dashboards and Slack alerts, with no sales calls and nothing to set up.
+Self-hosted monitoring that fits in one binary. You get host metrics, log search, traces, dashboards and Slack alerts, with no sales calls and almost nothing to set up.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hosts-dark.png">
@@ -15,9 +15,9 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 - **Charts from logs.** Any number in your logs can be charted, such as p95 of `duration_ms` split by route, so apps get latency charts without adding metrics.
 - **Patterns.** Similar lines group together, so ten thousand near-identical lines become one row with a trend. Kinds of lines you haven't seen before are flagged as new.
 - **Search that helps.** The search box suggests fields and their common values as you type. Searches can be saved and shared.
-- **Uptime checks.** The server checks URLs and TCP ports on a schedule. It alerts when one fails twice in a row, or when an HTTPS certificate is about to end.
+- **Uptime checks.** The server checks URLs and TCP ports on a schedule. It alerts when one fails twice in a row, or when an HTTPS certificate is about to expire.
 - **Alerts on log searches.** Any search can page you in Slack when it matches too many lines, or too few.
-- **Deploys on every chart.** A deploy script can mark a deploy with one curl. Host restarts and new app versions are marked on their own, so a spike can be read against what changed just before it.
+- **Deploys on every chart.** A deploy script can mark a deploy with one curl command. Host restarts and new app versions are marked on their own, so a spike can be read against what changed just before it.
 - **Everything linked.** A host's page shows its logs and marks errors on its charts. Clicking a chart opens the logs from that moment. A log line links to its host's metrics and to its trace.
 - **Secrets masked.** Passwords, tokens, card numbers and the like are masked on the host, before they leave it.
 - **OpenTelemetry.** Apps that export logs, metrics or traces over OTLP can send them straight to the server. Counters arrive as rates and histograms as percentiles, ready to chart.
@@ -30,7 +30,7 @@ Self-hosted monitoring that fits in one binary. You get host metrics, log search
 
 ## Quick start
 
-Download the archive for your CPU from the [latest release](https://github.com/stravanlabs/logging-camp/releases/latest): `linux_amd64` for Intel and AMD, or `linux_arm64` for ARM. Unpack it, then start a server and an agent in two terminals:
+Download the archive for your CPU from the [latest release](https://github.com/stravanlabs/logging-camp/releases/latest): `linux_amd64` for Intel and AMD, or `linux_arm64` for ARM. Unpack it and go into the folder it makes. Then start a server and an agent in two terminals:
 
 ```sh
 LOGGINGCAMP_API_KEY=dev LOGGINGCAMP_UI_USERNAME=admin LOGGINGCAMP_UI_PASSWORD=dev \
@@ -40,17 +40,31 @@ LOGGINGCAMP_API_KEY=dev LOGGINGCAMP_UI_USERNAME=admin LOGGINGCAMP_UI_PASSWORD=de
 
 Your machine appears on the dashboard within 10 seconds. Its journal shows up under Logs; add `--logs '/var/log/nginx/*.log'` to tail files too. To see what the agent collects without a server, run `./loggingcamp agent --print`.
 
-To build from source instead, install Go and run `make build`. The program lands in `bin/loggingcamp`.
+To build from source instead, install Go 1.27 or newer and run `make build`. The program lands in `bin/loggingcamp`.
 
 ## Running it for real
 
-| Where | How |
-|---|---|
-| Kubernetes | Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Fill in the API key and the dashboard password in the Secret first. The server won't start until you do. The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root. |
-| Plain Linux servers | Copy `loggingcamp` from the release archive to `/usr/local/bin/loggingcamp` and install `deploy/systemd/loggingcamp-agent.service`. Its header lists the env file to create. It ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`. |
-| Docker | See the command below. The server keeps its data in `/data`, so mount a volume there. The image works on Intel/AMD and ARM, has no shell, and runs as a non-root user. `make docker` builds it locally. |
+Run exactly one server per database, because SQLite has a single writer. One small instance handles dozens of hosts easily. The release archive includes the `deploy/` folder used below.
 
-To run the server in Docker:
+### Kubernetes
+
+Apply `deploy/kubernetes/server.yaml` and `deploy/kubernetes/agent-daemonset.yaml`. Fill in the API key and the dashboard password in the Secret first. The server won't start until you do.
+
+The server's Service is reachable only inside the cluster. To open the dashboard, run `kubectl -n loggingcamp port-forward svc/loggingcamp 8080`, or put an Ingress with HTTPS in front of it.
+
+The agent runs on every node, reads the node through a read-only mount of `/`, and ships every pod's logs. It runs as root with all capabilities dropped, because pod log files are readable only by root.
+
+### Plain Linux servers
+
+Copy `loggingcamp` from the release archive to `/usr/local/bin/loggingcamp`. Then install `deploy/systemd/loggingcamp-server.service` on the server machine and `deploy/systemd/loggingcamp-agent.service` on every machine you want to watch. The header of each file lists the config and env files to create.
+
+The agent ships the journal, plus any files you list in `LOGGINGCAMP_LOGS`.
+
+### Docker
+
+The image works on Intel/AMD and ARM, has no shell, and runs as a non-root user. `make docker` builds it locally.
+
+To run the server, mount a volume on `/data`, where it keeps its data:
 
 ```sh
 docker run -d --name loggingcamp -p 8080:8080 -v loggingcamp:/data \
@@ -59,7 +73,21 @@ docker run -d --name loggingcamp -p 8080:8080 -v loggingcamp:/data \
   ghcr.io/stravanlabs/logging-camp server
 ```
 
-Run exactly one server per database, because SQLite has a single writer. One small instance handles dozens of hosts easily.
+To run the agent, give it a read-only view of the host's `/` and the host's process and network namespaces, so it reports the host rather than its own container:
+
+```sh
+docker run -d --name loggingcamp-agent \
+  --pid host --network host --user 0 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v /:/host:ro,rslave -v loggingcamp-agent:/var/lib/loggingcamp-agent \
+  -e LOGGINGCAMP_SERVER=https://loggingcamp.internal \
+  -e LOGGINGCAMP_API_KEY=your-api-key \
+  -e LOGGINGCAMP_HOST_ROOT=/host \
+  -e LOGGINGCAMP_LOGS='/var/log/nginx/*.log' \
+  ghcr.io/stravanlabs/logging-camp agent
+```
+
+It runs as root so it can read log files that only root may read, but with every capability dropped, so it can't change the host. Name log files by their path on the host. The volume keeps its place in each file across restarts. The image has no `journalctl`, so the journal isn't shipped from Docker.
 
 ## Configuration
 
@@ -68,17 +96,24 @@ Copy `loggingcamp.example.yaml` to `loggingcamp.yaml`, then run `loggingcamp ser
 - `api_keys` lists the keys agents and apps use to send data. `LOGGINGCAMP_API_KEY` is also accepted. The server refuses to start without a key. A key can only send data in. It can't read data or change settings, because a copy sits on every host.
 - `retention` sets how long points are kept. The default is 7 days. Hosts that stay silent longer than this are forgotten.
 - `logs.retention` sets how long log lines are kept. It defaults to `retention`. `logs.max_size`, such as `20GB`, caps disk use by deleting the oldest days first.
-- `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. See [Masking secrets](#masking-secrets). The same setting masks span attributes.
+- `logs.redact` masks secrets in lines sent straight to the server, such as over OTLP. It is `on` by default. `logs.redact_keys` adds field names to mask, such as `email`. The same setting masks span attributes. See [Masking secrets](#masking-secrets).
 - `checks.private` lets uptime checks reach private and loopback addresses. It is `on` by default. Set it to `off` if people you don't fully trust can add checks.
 - `traces.retention` and `traces.max_size` work like the logs settings. Retention defaults to `logs.retention`.
 - `ui.username` and `ui.password` set the login for the dashboard and read API. The server refuses to start without them. `LOGGINGCAMP_UI_USERNAME` and `LOGGINGCAMP_UI_PASSWORD` also work. If a VPN or a login proxy already protects the server, set `ui.auth: off` instead. Scripts that read data or change settings use this login too, such as `curl -u admin:…`.
-- Use HTTPS on any server others can reach, because the browser sends the dashboard password with every request and agents send their key. Put a reverse proxy in front, or set `tls_cert` and `tls_key` to the PEM certificate and key files so the server serves HTTPS itself. The server warns at startup when `public_url` starts with `http://`.
-- After 10 wrong logins from one address, that address gets one more try every 6 seconds, which makes guessing the password slow. A browser that has already signed in skips the wait, so someone guessing can't lock you out. Use a password of 12 characters or more; the server warns about shorter ones.
-- `trusted_proxies` lists the reverse proxies in front of the server, as addresses or networks such as `10.0.0.0/8`. The server then reads each visitor's address from the proxy's `X-Forwarded-For` header. Without it, every visitor seems to come from the proxy and shares one wait, and the server logs a warning saying so.
+- `tls_cert` and `tls_key` point to PEM certificate and key files, so the server serves HTTPS itself. See [Keeping it secure](#keeping-it-secure).
+- `trusted_proxies` lists the reverse proxies in front of the server, as addresses or networks such as `10.0.0.0/8`. The server then reads each visitor's address from the proxy's `X-Forwarded-For` header. Without it, every visitor seems to come from the proxy and shares one login wait, and the server logs a warning saying so.
 - `alerts.rules` control alerting, and `alerts.slack_webhook` and `alerts.webhooks` say where alerts go. See [Alerts](#alerts). A rule matches a metric, with an optional host glob and tag filter. It must breach for its `for` duration before it fires. Each rule sends one message when it fires and one when it resolves. A built-in **Host down** rule fires when a host is silent longer than `host_down_after`.
 - A rule with `logs` instead of `metric` counts the lines matching that search over its `window` (default 5m), such as `logs: 'level:error service:payments'`. Saved searches can carry the same kind of alert, set from the Logs page.
 
 `${VAR}` in the config file is filled from the environment, so secrets can stay out of the file.
+
+### Keeping it secure
+
+- Use HTTPS on any server others can reach, because the browser sends the dashboard password with every request and agents send their key. Put a reverse proxy in front, or set `tls_cert` and `tls_key`. The server warns at startup when `public_url` starts with `http://`.
+- Use a password of 12 characters or more. The server warns about shorter ones.
+- After 10 wrong logins from one address, that address gets one more try every 6 seconds, which makes guessing the password slow. A browser that has already signed in skips the wait, so someone guessing can't lock you out.
+
+### Agent options
 
 The agent takes flags or env vars. Run `loggingcamp agent -h` for the full list.
 
@@ -89,7 +124,7 @@ The agent takes flags or env vars. Run `loggingcamp agent -h` for the full list.
 | `--interval` | `LOGGINGCAMP_INTERVAL` | `10s` |
 | `--tags` | `LOGGINGCAMP_TAGS` | none, e.g. `env=prod,role=web` |
 | `--hostname` | `LOGGINGCAMP_HOSTNAME` | detected |
-| `--host-root` | `LOGGINGCAMP_HOST_ROOT` | `/`, or `/host` in a container |
+| `--host-root` | `LOGGINGCAMP_HOST_ROOT` | `/`. In a container, set it to where the host's `/` is mounted, such as `/host`. |
 | `--logs` | `LOGGINGCAMP_LOGS` | none, e.g. `/var/log/nginx/*.log,/var/www/app/storage/logs/*.log` |
 | `--journal` | `LOGGINGCAMP_JOURNAL` | `auto`: on when `journalctl` exists |
 | `--pod-logs` | `LOGGINGCAMP_POD_LOGS` | `auto`: on when `/var/log/pods` exists |
@@ -97,7 +132,11 @@ The agent takes flags or env vars. Run `loggingcamp agent -h` for the full list.
 | `--redact` | `LOGGINGCAMP_REDACT` | `on`: mask secrets before shipping. `off` ships lines as written. |
 | `--redact-keys` | `LOGGINGCAMP_REDACT_KEYS` | none, e.g. `email,phone`: more field names to mask |
 
-## Sending your own metrics
+## Sending data
+
+The agent sends host metrics and logs on its own. Apps and scripts can send more with an API key, over plain HTTP or OpenTelemetry.
+
+### Your own metrics
 
 POST JSON to `/api/v1/ingest` with your API key. `ts` (unix seconds) is optional and defaults to now. `tags` are optional too.
 
@@ -105,16 +144,6 @@ POST JSON to `/api/v1/ingest` with your API key. `ts` (unix seconds) is optional
 curl -X POST https://loggingcamp.internal/api/v1/ingest \
   -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
   -d '{"host":"web-1","points":[{"metric":"app.orders_created","value":3,"tags":{"app":"shop"}}]}'
-```
-
-From PHP:
-
-```php
-Http::withToken(config('services.loggingcamp.key'))
-    ->post(config('services.loggingcamp.url').'/api/v1/ingest', [
-        'host' => gethostname(),
-        'points' => [['metric' => 'queue.depth', 'value' => Queue::size(), 'tags' => ['queue' => 'default']]],
-    ]);
 ```
 
 Metric names may use letters, digits, `.`, `_`, `-`, `/` and `:`. The suffix sets the units on charts:
@@ -126,14 +155,24 @@ Metric names may use letters, digits, `.`, `_`, `-`, `/` and `:`. The suffix set
 | `_bytes_per_s` | bytes per second |
 | `_seconds` | duration |
 
-## Deploys and other events
+### Your own logs
+
+POST JSON to `/api/v1/logs` with your API key. Only `message` is required. `ts` may be in seconds, milliseconds, microseconds or nanoseconds, and defaults to now. Without a `level`, one is guessed from the message. A JSON or logfmt message is split into fields like any other line, and your `attrs` win over fields of the same name.
+
+```sh
+curl -X POST https://loggingcamp.internal/api/v1/logs \
+  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
+  -d '{"host":"web-1","lines":[{"source":"deploy","level":"info","message":"Deployed v1.4.2","attrs":{"sha":"9f3c1e2"}}]}'
+```
+
+### Deploys and other events
 
 Every chart draws a dashed line where something changed, and its tooltip names it. Some are noticed with no setup:
 
 - **Restarts.** A host whose uptime goes back to zero is marked as restarted, on its own charts.
 - **New versions.** An app that sends OpenTelemetry logs or traces with `service.version` is marked as deployed when the version changes, per service and environment. The first version seen is only recorded.
 
-Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart. An event that names a `service` but no `host` shows on every chart except those for a single host, such as a host's page.
+Send your own from a deploy script with your API key. Only `title` is required. `kind` is `deploy` (the default) or `note`. `ts` may be in seconds or milliseconds, and defaults to now. Set `host` to show the event only on that host's charts; without one, it shows on every chart. An event that names a `service` but no `host` is left off charts for one host, such as a host's page, and shows everywhere else.
 
 ```sh
 curl -X POST https://loggingcamp.internal/api/v1/events \
@@ -143,6 +182,43 @@ curl -X POST https://loggingcamp.internal/api/v1/events \
 ```
 
 Events are kept as long as metrics.
+
+### OpenTelemetry
+
+OpenTelemetry SDKs can send logs, metrics and traces straight to the server. They read these standard variables, and add `/v1/logs`, `/v1/metrics` and `/v1/traces` themselves:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://loggingcamp.internal
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"
+```
+
+From an OpenTelemetry Collector, add an `otlphttp` exporter and list it in your pipelines. Grafana Alloy's `otlphttp` exporter takes the same URL and header.
+
+```yaml
+exporters:
+  otlphttp:
+    endpoint: https://loggingcamp.internal
+    headers:
+      Authorization: Bearer <your API key>
+```
+
+Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. The paths also work under `/otlp`, such as `/otlp/v1/logs`.
+
+One request may hold up to 500,000 protobuf fields, or about 10,000 typical log records, which is more than OpenTelemetry's default batches. The server reads 4 requests at a time. Others wait up to 10 seconds, then get a "busy" answer that senders retry.
+
+For logs, the host comes from `host.name` or the Kubernetes node name, and is `otlp` when neither is set. The source is `service.name`. The service, its version, its environment and the Kubernetes namespace, pod and container become tags. Record attributes, trace IDs and span IDs are kept as attributes.
+
+Metrics are turned into what you'd want to chart:
+
+| OpenTelemetry metric | Stored as |
+|---|---|
+| Gauge, or a sum that can go down | its value |
+| Counter (a sum that only goes up) | a per-second rate, named `<name>_per_s` |
+| Histogram | `<name>.count_per_s`, `.avg`, `.p50`, `.p95` and `.p99` for each interval |
+| Summary | its quantiles, plus `.count_per_s` and `.avg` |
+
+Durations in `s`, `ms`, `us` or `ns` become seconds with a `_seconds` suffix, sizes in `By` become `_bytes`, and a `utilization` in `1` becomes `_pct`. So `http.server.request.duration` gives `http.server.request.duration.p95_seconds`, which charts as a duration and can drive an alert. Point attributes become tags, along with the resource's service, environment and namespace. Percentiles come from the histogram's buckets, narrowed by the smallest and largest values the SDK reports.
 
 ## Logs
 
@@ -154,9 +230,9 @@ The Logs page searches every line from every host. It shows a volume chart split
 </picture>
 
 - **Filters.** Host and source take globs such as `web-*` or `*nginx*`. Levels are error, warn, info, debug, and "no level" for lines without one.
-- **Fields.** Each line shows its key fields next to the message. Expanding a line lists all of them, each with Filter and Exclude buttons, plus the lines around it from the same file. Copy as JSON copies the whole line.
+- **Fields.** Each line shows its key fields next to the message. Expanding a line lists all of them, each with **Filter** and **Exclude** buttons, plus the lines around it from the same file. **Copy as JSON** copies the whole line.
 - **Calm live tail.** New lines wait while you read: when a line is open, the mouse is over the list, text is selected or you've scrolled down. A button shows how many are waiting.
-- **Search bar stays put.** It stays pinned at the top as you scroll. On a phone, host, source and levels fold behind a Filters button.
+- **Search bar stays put.** It stays pinned at the top as you scroll. On a phone, host, source and levels fold behind a **Filters** button.
 - **Suggestions.** The search box suggests field names as you type, then the most common values of that field among the lines you're looking at. With the box empty, it lists saved and recent searches.
 - **Saved searches.** The star saves the search, filters and view under a name everyone can see. A saved search can also alert: tick the box and say how many lines in how long should page you.
 - **Help.** The `?` button lists search examples and every field found in your logs.
@@ -176,7 +252,7 @@ Each pattern shows how many lines it covers, how many are errors, a trend across
 Saved searches, alerts and pinned charts can name a pattern, and they keep working when an upgrade changes how lines group:
 
 - When the server starts on new grouping rules, it adds the new pattern IDs to every saved search and pin that names a pattern. It keeps the old ID too, so older lines still match.
-- Sometimes one pattern becomes several, as when request lines started grouping by route and status. The search then names each new pattern its recent lines fell into. A new kind of line, such as a route not seen yet, matches none of them. So the search is marked on the Alerts and Logs pages until someone checks it and saves it again.
+- Sometimes an upgrade splits one pattern into several, for example when request lines began grouping by route and status. The saved search then names every new pattern its recent lines fell into. A line it hasn't seen yet, such as one for a new route, won't match any of them. So the Alerts and Logs pages flag the search until someone checks it and saves it again.
 - When a saved search's pattern has had no lines for a day, the Alerts and Logs pages say so. The app may have changed how it writes the line; pick the pattern again from a recent line.
 
 ### Logs and metrics together
@@ -255,41 +331,6 @@ Masking is a safety net, not a guarantee. It can't catch a secret written as pla
 - It works out each line's level from fields, `[ERROR]`-style tags, PHP and Python errors, and HTTP status codes.
 - Pod logs get the source `namespace/container` and the tags `namespace`, `pod` and `container`. Journal lines get the program name as their source and a `unit` tag.
 
-### Sending your own logs
-
-POST JSON to `/api/v1/logs`. Only `message` is required. `ts` may be in seconds, milliseconds, microseconds or nanoseconds, and defaults to now. Without a `level`, one is guessed from the message. A JSON or logfmt message is split into fields like any other line, and your `attrs` win over fields of the same name.
-
-```sh
-curl -X POST https://loggingcamp.internal/api/v1/logs \
-  -H "Authorization: Bearer $LOGGINGCAMP_API_KEY" \
-  -d '{"host":"web-1","lines":[{"source":"deploy","level":"info","message":"Deployed v1.4.2","attrs":{"sha":"9f3c1e2"}}]}'
-```
-
-### OpenTelemetry
-
-OpenTelemetry SDKs can send logs, metrics and traces straight to the server. They read these standard variables, and add `/v1/logs`, `/v1/metrics` and `/v1/traces` themselves:
-
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=https://loggingcamp.internal
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<your API key>"
-```
-
-Both protobuf and JSON are accepted, with or without gzip. gRPC isn't supported, so use the HTTP protocol. One request may hold up to 500,000 protobuf fields, or about 10,000 typical log records, which is more than OpenTelemetry's default batches. The server reads 4 requests at a time. Others wait up to 10 seconds, then get a "busy" answer that senders retry. From an OpenTelemetry Collector or Grafana Alloy, add an `otlphttp` exporter with the server's URL and the same header. The paths also work under `/otlp`, such as `/otlp/v1/logs`.
-
-For logs, the host comes from `host.name` or the Kubernetes node name, and is `otlp` when neither is set. The source is `service.name`. The service, its version, its environment and the Kubernetes namespace, pod and container become tags. Record attributes, trace IDs and span IDs are kept as attributes.
-
-Metrics are turned into what you'd want to chart:
-
-| OpenTelemetry metric | Stored as |
-|---|---|
-| Gauge, or a sum that can go down | its value |
-| Counter (a sum that only goes up) | a per-second rate, named `<name>_per_s` |
-| Histogram | `<name>.count_per_s`, `.avg`, `.p50`, `.p95` and `.p99` for each interval |
-| Summary | its quantiles, plus `.count_per_s` and `.avg` |
-
-Durations in `s`, `ms`, `us` or `ns` become seconds with a `_seconds` suffix, sizes in `By` become `_bytes`, and a `utilization` in `1` becomes `_pct`. So `http.server.request.duration` gives `http.server.request.duration.p95_seconds`, which charts as a duration and can drive an alert. Point attributes become tags, along with the resource's service, environment and namespace. Percentiles come from the histogram's buckets, narrowed by the smallest and largest values the SDK reports.
-
 ## Traces
 
 The Traces page lists services and the requests they handled. Send traces over [OpenTelemetry](#opentelemetry).
@@ -321,10 +362,6 @@ Add a check from the page, or with the API. A check needs a name and a URL:
 - **`https://` and `http://`.** The server sends a GET. Any status below 400 passes, unless you set the exact status to expect. You can also require some text in the response.
 - **`tcp://host:port`.** The check passes when a connection opens, such as `tcp://db-1:5432`.
 
-Checks run from the server every 30 seconds to 15 minutes, and time out after 10 seconds. Two failures in a row fire the built-in **Check failing** alert. An HTTPS certificate that ends within 14 days fires **Certificate expiring**. Results are kept as long as metrics.
-
-Checks can't reach cloud metadata services, such as `169.254.169.254`, or other link-local addresses, even through a redirect. Those services hand out cloud credentials, and no real check needs them. Private and loopback addresses work, so you can check internal services. Set `checks.private: off` to block those too. Checks connect directly, not through `HTTP_PROXY`.
-
 ```sh
 curl -X POST https://loggingcamp.internal/api/v1/checks \
   -u "admin:$LOGGINGCAMP_UI_PASSWORD" \
@@ -332,9 +369,37 @@ curl -X POST https://loggingcamp.internal/api/v1/checks \
   -d '{"name":"Shop","url":"https://shop.example/health","every":60,"contains":"ok"}'
 ```
 
+Checks run from the server, every minute by default. The page offers 30 seconds to 15 minutes, and the API's `every` takes 10 to 3600 seconds. A check times out after 10 seconds. Two failures in a row fire the built-in **Check failing** alert. An HTTPS certificate that expires within 14 days fires **Certificate expiring**. Results are kept as long as metrics.
+
+Checks can't reach cloud metadata services, such as `169.254.169.254`, or other link-local addresses, even through a redirect. Those services hand out cloud credentials, and no real check needs them. Private and loopback addresses work, so you can check internal services. Set `checks.private: off` to block those too. Checks connect directly, not through `HTTP_PROXY`.
+
 ## Alerts
 
 The Alerts page lists what is firing, every rule, and what fired in the last 7 days.
+
+Rules live in the config file under `alerts.rules`. A metric rule fires once its condition has held for `for`. A log rule counts the lines matching a search over its `window`. `loggingcamp.example.yaml` has more examples.
+
+```yaml
+alerts:
+  slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
+  rules:
+    - name: High CPU
+      metric: cpu.usage_pct
+      op: ">"
+      threshold: 90
+      for: 10m
+    - name: Database disk almost full
+      metric: disk.used_pct
+      host: "db-*"
+      tags: { mount: / }
+      op: ">"
+      threshold: 75
+    - name: Payments declining
+      logs: 'service:payments "declined"'
+      window: 5m
+      op: ">"
+      threshold: 20
+```
 
 - **Mute.** A rule, or one alert on one host, can be muted for an hour up to a week. A muted alert still shows on the page but sends nothing. If it is still firing when the mute ends, it is sent then.
 - **History.** Each alert that fired is kept with when it started and how long it lasted, as long as metrics are kept. Restarting the server doesn't send alerts again that already went out.
@@ -353,6 +418,11 @@ A webhook gets a body like this:
 ## API
 
 Endpoints that read data or change settings need the dashboard login, sent as HTTP basic auth. Endpoints that send data in need an API key instead.
+
+```sh
+curl -u "admin:$LOGGINGCAMP_UI_PASSWORD" \
+  'https://loggingcamp.internal/api/v1/query?metric=cpu.usage_pct&host=web-*&range=6h'
+```
 
 | Endpoint | What it returns |
 |---|---|
@@ -390,7 +460,10 @@ Endpoints that read data or change settings need the dashboard login, sent as HT
 | `GET /api/v1/services` | Each service's requests, errors, percentiles and trend. Takes `q` (trace search), `range` or `from`/`to`, and `buckets`. |
 | `GET /api/v1/traces` | Matching requests. Takes `q`, `range` or `from`/`to`, `sort=slowest` and `limit` (at most 500). |
 | `GET /api/v1/traces/{id}` | Every span in one trace. |
-| `POST /v1/logs`, `/v1/metrics`, `/v1/traces` | OpenTelemetry exports, with an API key. |
+| `POST /api/v1/ingest` | Takes metric points, with an API key. See [Your own metrics](#your-own-metrics). |
+| `POST /api/v1/logs` | Takes log lines, with an API key. See [Your own logs](#your-own-logs). |
+| `POST /v1/logs`, `/v1/metrics`, `/v1/traces` | OpenTelemetry exports, with an API key. The same paths also work under `/otlp`. |
+| `GET /api/v1/version` | The server's version. |
 | `GET /healthz` | Liveness, with no auth. |
 
 ## Metrics the agent collects
