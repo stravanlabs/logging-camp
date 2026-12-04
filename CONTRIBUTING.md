@@ -33,7 +33,7 @@ A new release of a library can carry a bug, or, rarely, code planted by an attac
 - Wait 30 days after a major release, such as 1.x to 2.0.
 - Security fixes don't wait. Take them as soon as they're out, after reading the advisory.
 
-Dependabot follows these waits on its own. Once a week it opens one pull request for each kind of dependency. It can't see two things, so update these by hand under the same rule: the image builder in the release workflow (`BUILDKIT_IMAGE`), and the security checker in the Makefile (`GOVULNCHECK`).
+Dependabot follows these waits on its own. Once a week it opens one pull request for each kind of dependency. For GitHub Actions and Docker images it can't set a separate wait for each kind of release, so it waits 30 days for all of them. It can't see two things, so update these by hand under the same rule: the image builder in the release workflow (`BUILDKIT_IMAGE`), and the security checker in the Makefile (`GOVULNCHECK`).
 
 The Test workflow runs `govulncheck` on every change and once a week. It reports known security holes in the libraries and in the Go version itself, which Dependabot doesn't watch. When it fails, update whatever it names right away, since security fixes don't wait. Run `make vulncheck` to check locally.
 

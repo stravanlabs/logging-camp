@@ -20,11 +20,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Dependabot can't set separate waits for patch, minor and major releases
+    # of these, so every release waits the longest of the three.
     cooldown:
-      default-days: 7
-      semver-patch-days: 7
-      semver-minor-days: 14
-      semver-major-days: 30
+      default-days: 30
     groups:
       github-actions:
         patterns: ["*"]
@@ -33,11 +32,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Dependabot can't set separate waits for patch, minor and major releases
+    # of these, so every release waits the longest of the three.
     cooldown:
-      default-days: 7
-      semver-patch-days: 7
-      semver-minor-days: 14
-      semver-major-days: 30
+      default-days: 30
     groups:
       docker-images:
         patterns: ["*"]
