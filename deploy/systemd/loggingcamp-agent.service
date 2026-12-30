@@ -1,0 +1,34 @@
+# Install: copy the binary to /usr/local/bin/loggingcamp, put
+#   LOGGINGCAMP_SERVER=https://loggingcamp.example.internal
+#   LOGGINGCAMP_API_KEY=...
+#   LOGGINGCAMP_TAGS=env=prod,role=web
+#   LOGGINGCAMP_LOGS=/var/log/nginx/*.log,/var/www/app/storage/logs/*.log
+#   LOGGINGCAMP_REDACT_KEYS=email,phone   (optional: more fields to mask)
+# in /etc/loggingcamp/agent.env (mode 0600), then:
+#   systemctl enable --now loggingcamp-agent
+#
+# The agent also ships the systemd journal. The adm and systemd-journal
+# groups let it read the journal and most files in /var/log; remove adm if
+# your distro has no such group. It remembers its place in each log in
+# /var/lib/loggingcamp-agent.
+[Unit]
+Description=Logging Camp agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/loggingcamp/agent.env
+ExecStart=/usr/local/bin/loggingcamp agent
+Restart=always
+RestartSec=5
+DynamicUser=yes
+SupplementaryGroups=adm systemd-journal
+StateDirectory=loggingcamp-agent
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

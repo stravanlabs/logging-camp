@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logging Camp</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // Apply a saved theme before first paint so there's no flash.
+    try { var t = localStorage.getItem('loggingcamp.theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/" aria-label="Logging Camp home">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="flame" d="M12 1c.9 3 4.4 4.8 4.4 8.9a4.4 4.4 0 0 1-8.8 0c0-2.3 1.2-3.7 2.4-4.9.1 1.4.7 2.5 1.6 3-.3-2.5.1-4.8.4-7z"/>
+        <rect class="wood" x="3.5" y="18" width="17" height="3" rx="1.5" transform="rotate(-22 12 19.5)"/>
+        <rect class="wood" x="3.5" y="18" width="17" height="3" rx="1.5" transform="rotate(22 12 19.5)"/>
+      </svg>
+      <span>Logging Camp</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#/" data-nav="hosts">Hosts</a>
+      <a href="#/uptime" data-nav="uptime">Uptime</a>
+      <a href="#/logs" data-nav="logs">Logs</a>
+      <a href="#/traces" data-nav="traces">Traces</a>
+      <a href="#/explore" data-nav="explore">Explore</a>
+      <a href="#/alerts" data-nav="alerts">Alerts</a>
+    </nav>
+    <div class="spacer"></div>
+    <div class="live" aria-live="polite">
+      <span class="pulse" aria-hidden="true"></span>
+      <span class="when">Loading…</span>
+      <button type="button" aria-pressed="false">Pause</button>
+    </div>
+    <button class="icon-btn" id="theme" type="button"></button>
+  </header>
+  <div class="toolbar" id="toolbar"></div>
+  <main id="view"></main>
+  <script src="app.js"></script>
+</body>
+</html>

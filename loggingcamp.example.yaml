@@ -1,0 +1,113 @@
+# Logging Camp server config. ${VAR} is expanded from the environment, so keep
+# secrets in env vars rather than in this file.
+
+listen: ":8080"
+db: loggingcamp.db        # SQLite file; back it up like any other database
+retention: 168h           # keep 7 days of points
+public_url: ""            # e.g. https://loggingcamp.internal; alert messages link here
+
+# Serve HTTPS directly from these PEM files. Leave both empty when a reverse
+# proxy in front of the server handles HTTPS. Use one or the other on any
+# server others can reach, since logins and API keys are sent with requests.
+tls_cert: ""
+tls_key: ""
+
+# Reverse proxies in front of the server, as addresses or networks such as
+# 10.0.0.0/8. Their X-Forwarded-For header names each visitor, so the
+# wrong-login limit counts visitors one by one instead of the proxy as one.
+trusted_proxies: []
+
+# Agents and scripts send "Authorization: Bearer <key>". Any key in the list
+# works, which makes rotation painless. LOGGINGCAMP_API_KEY is also accepted.
+api_keys:
+  - ${LOGGINGCAMP_API_KEY}
+
+# Up to 3 hosts are free. A license key lifts the limit; see "Pricing" in the
+# README. LOGGINGCAMP_LICENSE_KEY also works.
+license_key: ""
+
+# Logs go in one SQLite file per day, so old days are deleted whole.
+logs:
+  dir: ""                 # default: next to db, e.g. loggingcamp-logs/
+  retention: 168h         # default: the same as retention above
+  max_size: ""            # e.g. 20GB; when set, the oldest days go first
+  # Mask passwords, tokens, card numbers and the like in lines sent straight
+  # to the server (over OTLP or the API). Agents mask before sending too.
+  redact: on              # on or off
+  redact_keys: []         # more field names to mask, e.g. [email, phone]
+
+# Spans sent over OpenTelemetry. Secrets are masked as logs.redact says.
+traces:
+  dir: ""                 # default: next to db, e.g. loggingcamp-traces/
+  retention: 168h         # default: the same as logs.retention
+  max_size: ""            # e.g. 20GB; when set, the oldest days go first
+
+# The login for the dashboard and read API. The server won't start without
+# one. LOGGINGCAMP_UI_USERNAME and LOGGINGCAMP_UI_PASSWORD also work. Use
+# HTTPS (see tls_cert above), because the browser sends the password with
+# every request. After 10 wrong logins from one address, the server allows one
+# more try every 6 seconds; a browser that has signed in skips the wait. Pick
+# a password of 12 characters or more.
+ui:
+  auth: password          # or off, when a VPN or a login proxy already protects it
+  username: admin
+  password: ${LOGGINGCAMP_UI_PASSWORD}
+
+# Uptime checks can never reach cloud metadata services or other link-local
+# addresses. Turn private off to block private and loopback addresses too.
+checks:
+  private: on             # on or off
+
+alerts:
+  slack_webhook: ${LOGGINGCAMP_SLACK_WEBHOOK}
+  # Each URL gets every alert as JSON, as it fires and as it resolves.
+  # Empty entries, such as an unset ${VAR}, are skipped.
+  webhooks: ["${LOGGINGCAMP_ALERT_WEBHOOK}"]
+  host_down_after: 2m     # a host that sends nothing for this long is "down"
+  eval_interval: 15s
+  rules:
+    # A rule fires once its condition has held for "for" (default: at once),
+    # sends one message, and sends one more when it resolves.
+    - name: High CPU
+      metric: cpu.usage_pct
+      op: ">"
+      threshold: 90
+      for: 10m
+    - name: Memory pressure
+      metric: mem.used_pct
+      op: ">"
+      threshold: 92
+      for: 5m
+    - name: Disk almost full
+      metric: disk.used_pct
+      op: ">"
+      threshold: 85
+    - name: Database disk almost full
+      metric: disk.used_pct
+      host: "db-*"        # glob on the host name
+      tags: { mount: / }  # exact tag match; "*" means "has this tag"
+      op: ">"
+      threshold: 75
+    # The agent counts the log lines it ships per level, so a burst of
+    # errors can page you like any other metric.
+    - name: Error log spike
+      metric: logs.lines_per_min
+      tags: { level: error }
+      op: ">"
+      threshold: 50
+      for: 5m
+    # Or count the lines that match any log search over a window. Saved
+    # searches on the Logs page can carry an alert like this too.
+    - name: Payments declining
+      logs: 'service:payments "declined"'
+      window: 5m          # default 5m
+      op: ">"
+      threshold: 20
+    # Metrics sent over OpenTelemetry work like any other: a histogram
+    # becomes .p50, .p95 and .p99 series, with the unit in the name.
+    - name: Slow checkout
+      metric: http.server.request.duration.p95_seconds
+      tags: { service: checkout }
+      op: ">"
+      threshold: 1
+      for: 5m

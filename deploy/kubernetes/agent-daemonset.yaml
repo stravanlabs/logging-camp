@@ -1,0 +1,70 @@
+# Logging Camp agent on every node. It reads the node's /proc, /sys and
+# filesystems through a read-only mount of / at /host, and ships every pod's
+# logs from /var/log/pods.
+#
+# It runs as root because the kubelet writes pod logs as root with mode 0640.
+# All capabilities are dropped and the container filesystem is read-only, so
+# root here can read the node but not change it. The only writable path is
+# /var/lib/loggingcamp-agent on the node, where it remembers its place in each
+# log file across restarts.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: loggingcamp-agent
+  namespace: loggingcamp
+spec:
+  selector:
+    matchLabels: {app: loggingcamp-agent}
+  template:
+    metadata:
+      labels: {app: loggingcamp-agent}
+    spec:
+      hostPID: true
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      tolerations:
+        - operator: Exists      # run on tainted nodes too
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: agent
+          image: ghcr.io/stravanlabs/logging-camp:latest   # or pin a release, such as :v1.0.0
+          args: [agent]
+          env:
+            - name: LOGGINGCAMP_SERVER
+              value: http://loggingcamp.loggingcamp.svc.cluster.local:8080
+            - name: LOGGINGCAMP_API_KEY
+              valueFrom: {secretKeyRef: {name: loggingcamp, key: api-key}}
+            - name: LOGGINGCAMP_HOST_ROOT
+              value: /host
+            - name: LOGGINGCAMP_HOSTNAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: LOGGINGCAMP_TAGS
+              value: env=prod,cluster=eks
+            # The image has no journalctl, so only pod logs are shipped here.
+            # Add node log files as comma-separated globs if you want them.
+            - name: LOGGINGCAMP_LOGS
+              value: ""
+            # Secrets are masked before lines leave the node. Name any other
+            # fields to mask here, such as email,phone.
+            - name: LOGGINGCAMP_REDACT_KEYS
+              value: ""
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: host-root
+              mountPath: /host
+              readOnly: true
+              mountPropagation: HostToContainer
+            - name: state
+              mountPath: /var/lib/loggingcamp-agent
+      volumes:
+        - name: host-root
+          hostPath: {path: /}
+        - name: state
+          hostPath: {path: /var/lib/loggingcamp-agent, type: DirectoryOrCreate}
