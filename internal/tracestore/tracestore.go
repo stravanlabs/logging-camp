@@ -374,10 +374,35 @@ func (s *Store) fileSize(num int64) int64 {
 // oldest days until the total fits maxBytes (0 means no limit). Today's
 // file is never deleted. It returns the files removed.
 func (s *Store) Prune(now time.Time, maxBytes int64) ([]string, error) {
+	// Deleting a file waits for running queries, and makes every save and new
+	// query wait too. So first check, without waiting, that there's a reason to.
+	s.mu.RLock()
+	due := s.due(now, maxBytes)
+	s.mu.RUnlock()
+	if len(due) == 0 {
+		return nil, nil
+	}
+
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var removed []string
+	for _, num := range s.due(now, maxBytes) { // again, as it may have changed
+		s.days[num].Close()
+		delete(s.days, num)
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if err := os.Remove(s.path(num) + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return removed, err
+			}
+		}
+		removed = append(removed, filepath.Base(s.path(num)))
+	}
+	return removed, nil
+}
+
+// due lists the days Prune should delete, oldest first. Callers hold s.mu.
+func (s *Store) due(now time.Time, maxBytes int64) []int64 {
 	today := now.UnixMilli() / dayMs
 	cutoff := (now.UnixMilli() - s.retention.Milliseconds()) / dayMs
 	nums := make([]int64, 0, len(s.days))
@@ -389,22 +414,13 @@ func (s *Store) Prune(now time.Time, maxBytes int64) ([]string, error) {
 		total += sizes[num]
 	}
 	slices.Sort(nums)
-	var removed []string
-	for _, num := range nums {
+	for i, num := range nums {
 		if num >= today || (num >= cutoff && (maxBytes <= 0 || total <= maxBytes)) {
-			break
-		}
-		s.days[num].Close()
-		delete(s.days, num)
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			if err := os.Remove(s.path(num) + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return removed, err
-			}
+			return nums[:i]
 		}
 		total -= sizes[num]
-		removed = append(removed, filepath.Base(s.path(num)))
 	}
-	return removed, nil
+	return nums
 }
 
 // likeEscape makes s match literally inside a LIKE pattern.

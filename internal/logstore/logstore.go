@@ -1040,38 +1040,49 @@ func (s *Store) fileSize(num int64) int64 {
 // window, then the oldest days until the total fits maxBytes (0 means no
 // limit). Today's file is never deleted. It returns the days removed.
 func (s *Store) Prune(now time.Time, maxBytes int64) ([]string, error) {
+	// Deleting a file waits for running queries, and makes every save and new
+	// query wait too. So first check, without waiting, that there's a reason to.
+	s.mu.RLock()
+	due := s.due(now, maxBytes)
+	s.mu.RUnlock()
+	if len(due) == 0 {
+		return nil, nil
+	}
+
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	today := now.UnixMilli() / dayMs
-	cutoff := (now.UnixMilli() - s.retention.Milliseconds()) / dayMs
-	nums := make([]int64, 0, len(s.days))
-	for num := range s.days {
-		nums = append(nums, num)
-	}
-	slices.Sort(nums)
-	var total int64
-	sizes := map[int64]int64{}
-	for _, num := range nums {
-		sizes[num] = s.fileSize(num)
-		total += sizes[num]
-	}
 	var removed []string
-	for _, num := range nums {
-		if num >= today {
-			break
-		}
-		if num >= cutoff && (maxBytes <= 0 || total <= maxBytes) {
-			break
-		}
+	for _, num := range s.due(now, maxBytes) { // again, as it may have changed
 		if err := s.drop(num); err != nil {
 			return removed, err
 		}
-		total -= sizes[num]
 		removed = append(removed, filepath.Base(s.path(num)))
 	}
 	return removed, nil
+}
+
+// due lists the days Prune should delete, oldest first. Callers hold s.mu.
+func (s *Store) due(now time.Time, maxBytes int64) []int64 {
+	today := now.UnixMilli() / dayMs
+	cutoff := (now.UnixMilli() - s.retention.Milliseconds()) / dayMs
+	nums := make([]int64, 0, len(s.days))
+	var total int64
+	sizes := map[int64]int64{}
+	for num := range s.days {
+		nums = append(nums, num)
+		sizes[num] = s.fileSize(num)
+		total += sizes[num]
+	}
+	slices.Sort(nums)
+	for i, num := range nums {
+		if num >= today || (num >= cutoff && (maxBytes <= 0 || total <= maxBytes)) {
+			return nums[:i]
+		}
+		total -= sizes[num]
+	}
+	return nums
 }
 
 func (s *Store) drop(num int64) error {
