@@ -208,6 +208,28 @@ func TestReopenPruneDelete(t *testing.T) {
 	}
 }
 
+// A clean-up with nothing to delete must not wait for a running query,
+// because every save and new query would wait behind it.
+func TestPruneDoesNotWaitForQueries(t *testing.T) {
+	s := open(t, t.TempDir())
+	seed(t, s)
+	s.mu.RLock() // held by a query for as long as it runs
+	defer s.mu.RUnlock()
+	done := make(chan []string, 1)
+	go func() {
+		removed, _ := s.Prune(noon, 1<<40)
+		done <- removed
+	}()
+	select {
+	case removed := <-done:
+		if len(removed) != 0 {
+			t.Errorf("removed %v", removed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the clean-up waited for a query")
+	}
+}
+
 func TestFTSQuery(t *testing.T) {
 	got := ftsQuery(`timeout "connection refused" -healthz -"GET /" a"b *** `)
 	if got.match != `"timeout"* AND "connection refused" AND "ab"*` || got.exclude != `"healthz"* OR "GET /"` {
