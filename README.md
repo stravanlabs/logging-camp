@@ -525,7 +525,7 @@ The code is laid out like this:
 - `cmd/loggingcamp` holds the `loggingcamp` command, which starts the server or the agent.
 - `internal/agent` holds the collectors, the log tailers and the send loops.
 - `internal/store` holds the metric storage and queries.
-- `internal/logstore` holds the log storage, full-text search and patterns.
+- `internal/logstore` holds the log storage, full-text search, patterns and running totals.
 - `internal/tracestore` holds span storage, trace search and service stats.
 - `internal/logparse` cleans log lines, reads their level, time and fields, and masks secrets.
 - `internal/otlp` decodes OpenTelemetry log, metric and trace exports.
