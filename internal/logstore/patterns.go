@@ -28,10 +28,10 @@ func ParsePattern(s string) (uint32, error) {
 	return uint32(id), nil
 }
 
-func joinNums(ids []uint32) string {
+func joinNums[T int | int64 | uint32](ids []T) string {
 	parts := make([]string, len(ids))
 	for i, id := range ids {
-		parts[i] = strconv.FormatUint(uint64(id), 10)
+		parts[i] = strconv.FormatInt(int64(id), 10)
 	}
 	return strings.Join(parts, ",")
 }
@@ -95,9 +95,29 @@ type patternAgg struct {
 	count       int
 	levels      [5]int // lines per level, following Levels
 	first, last int64
-	day         *day // holds the newest line
-	newestID    int64
+	newest      int64 // the newest line's global ID
 	firstSeen   int64
+
+	// Lines per bucket across the range. While they're all in one bucket,
+	// it's only noted here, since a messy range can have a great many
+	// patterns with a line or two each.
+	bucket int64
+	trend  []int
+}
+
+// add counts n lines in bucket b of the trend.
+func (a *patternAgg) add(n int, b int64, buckets int) {
+	if a.count == 0 {
+		a.bucket = b
+	}
+	if a.trend == nil && b != a.bucket {
+		a.trend = make([]int, buckets)
+		a.trend[a.bucket] = a.count
+	}
+	if a.trend != nil {
+		a.trend[b] += n
+	}
+	a.count += n
 }
 
 // Patterns groups matching lines by pattern, most common first, with a
@@ -113,48 +133,48 @@ func (s *Store) Patterns(q Query, limit, trendBuckets int) (PatternResult, error
 	}
 	res := PatternResult{Patterns: []PatternStat{}}
 	aggs := map[uint32]*patternAgg{}
-	type dayClause struct {
-		d      *day
-		clause string
-		args   []any
-	}
-	var matched []dayClause
-	for _, d := range s.daysIn(q.From, q.To) {
-		clause, args, ok := d.where(q, c)
-		if !ok {
-			continue
+	step := (q.To - q.From + int64(trendBuckets) - 1) / int64(trendBuckets)
+	// Each row counts lines of one pattern and level from some time on, for
+	// width milliseconds. Totals need buckets of a minute or more.
+	for _, p := range s.parts(q, c, step >= minuteMs) {
+		sel, args, width := `SELECT ? + (ts - ?) / ? * ?, pattern, level, count(*), min(ts), max(ts), max(id)
+			FROM lines WHERE `+p.clause+` AND pattern != 0 GROUP BY 1, 2, 3`, append([]any{q.From, q.From, step, step}, p.args...), int64(1)
+		if p.totals {
+			sel, args, width = `SELECT minute * 60000, pattern, level, lines, first, last, newest FROM totals WHERE `+p.clause, p.args, minuteMs
 		}
-		clause += " AND pattern != 0"
-		matched = append(matched, dayClause{d, clause, args})
-		rows, err := d.db.Query(`SELECT pattern, count(*), min(ts), max(ts), max(id),
-			sum(level = 0), sum(level = 1), sum(level = 2), sum(level = 3), sum(level = 4)
-			FROM lines WHERE `+clause+` GROUP BY pattern`, args...)
+		rows, err := p.d.db.Query(sel, args...)
 		if err != nil {
 			return res, err
 		}
 		for rows.Next() {
+			var at, first, last, newest int64
 			var id uint32
-			var n int
-			var first, last, newest int64
-			var lv [5]int
-			if err := rows.Scan(&id, &n, &first, &last, &newest, &lv[0], &lv[1], &lv[2], &lv[3], &lv[4]); err != nil {
+			var level, n int
+			if err := rows.Scan(&at, &id, &level, &n, &first, &last, &newest); err != nil {
 				rows.Close()
 				return res, err
 			}
-			res.Lines += n
 			a := aggs[id]
 			if a == nil {
-				a = &patternAgg{first: first, last: last, day: d, newestID: newest}
+				a = &patternAgg{first: first, last: last}
 				aggs[id] = a
 			}
-			a.count += n
-			for i, c := range lv {
-				a.levels[i] += c
+			// A minute that two buckets share is split between them in
+			// proportion, so the trend stays smooth.
+			b := (at - q.From) / step
+			if next := q.From + (b+1)*step; next < at+width {
+				before := int(int64(n) * (next - at) / width)
+				a.add(before, b, trendBuckets)
+				a.add(n-before, b+1, trendBuckets)
+			} else {
+				a.add(n, b, trendBuckets)
 			}
-			a.first = min(a.first, first)
-			if last > a.last {
-				a.last, a.day, a.newestID = last, d, newest
+			if level >= 0 && level < len(Levels) {
+				a.levels[level] += n
 			}
+			a.first, a.last = min(a.first, first), max(a.last, last)
+			a.newest = max(a.newest, p.d.num*idSpan+newest)
+			res.Lines += n
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -172,7 +192,10 @@ func (s *Store) Patterns(q Query, limit, trendBuckets int) (PatternResult, error
 		if a.count != b.count {
 			return a.count > b.count
 		}
-		return a.last > b.last
+		if a.last != b.last {
+			return a.last > b.last
+		}
+		return ids[i] < ids[j]
 	})
 	if len(ids) > limit {
 		ids = ids[:limit]
@@ -210,30 +233,13 @@ func (s *Store) Patterns(q Query, limit, trendBuckets int) (PatternResult, error
 	// "New" means unseen before the range, which only says something when
 	// there's history to compare with: as long as the range, up to a day.
 	baseline := min(q.To-q.From, dayMs)
-	step := (q.To - q.From + int64(trendBuckets) - 1) / int64(trendBuckets)
-	trends := map[uint32][]int{}
-	for _, id := range ids {
-		trends[id] = make([]int, trendBuckets)
-	}
-	for _, m := range matched {
-		rows, err := m.d.db.Query(`SELECT pattern, (ts - ?) / ?, count(*) FROM lines WHERE `+m.clause+` AND pattern IN (`+in+`) GROUP BY 1, 2`,
-			append([]any{q.From, step}, m.args...)...)
-		if err != nil {
-			return res, err
-		}
-		for rows.Next() {
-			var id uint32
-			var b int64
-			var n int
-			if rows.Scan(&id, &b, &n) == nil && b >= 0 && b < int64(trendBuckets) {
-				trends[id][b] += n
-			}
-		}
-		rows.Close()
-	}
 
 	for _, id := range ids {
 		a := aggs[id]
+		if a.trend == nil {
+			a.trend = make([]int, trendBuckets)
+			a.trend[a.bucket] = a.count
+		}
 		common := 0
 		for i, c := range a.levels {
 			if c > a.levels[common] {
@@ -243,11 +249,12 @@ func (s *Store) Patterns(q Query, limit, trendBuckets int) (PatternResult, error
 		st := PatternStat{
 			ID: PatternName(id), Count: a.count, Level: levelName(common), First: a.first, Last: a.last,
 			Errors: a.levels[levelNum(logparse.Error)], Warnings: a.levels[levelNum(logparse.Warn)],
-			FirstSeen: a.firstSeen, Trend: trends[id],
+			FirstSeen: a.firstSeen, Trend: a.trend,
 		}
 		st.New = a.firstSeen >= q.From && res.Since <= q.From-baseline
-		a.day.db.QueryRow(`SELECT template FROM patterns WHERE id = ?`, id).Scan(&st.Template)
-		a.day.db.QueryRow(`SELECT message FROM lines WHERE id = ?`, a.newestID).Scan(&st.Sample)
+		db := s.days[a.newest/idSpan].db
+		db.QueryRow(`SELECT template FROM patterns WHERE id = ?`, id).Scan(&st.Template)
+		db.QueryRow(`SELECT message FROM lines WHERE id = ?`, a.newest%idSpan).Scan(&st.Sample)
 		st.Sample, _, _ = strings.Cut(st.Sample, "\n")
 		if len(st.Sample) > 500 {
 			st.Sample = strings.ToValidUTF8(st.Sample[:500], "")
@@ -260,7 +267,6 @@ func (s *Store) Patterns(q Query, limit, trendBuckets int) (PatternResult, error
 // groupOldLines gives patterns to lines stored before patterns existed, a
 // batch at a time so writers aren't held up for long.
 func (s *Store) groupOldLines() {
-	defer s.wg.Done()
 	for {
 		select {
 		case <-s.stop:

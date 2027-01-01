@@ -110,7 +110,7 @@ type Store struct {
 	days    map[int64]*day
 	head    atomic.Int64 // highest id handed out
 
-	stop chan struct{} // closed by Close, to end the pattern backfill
+	stop chan struct{} // closed by Close, to end catchUp
 	wg   sync.WaitGroup
 }
 
@@ -123,7 +123,9 @@ type day struct {
 	byID    map[int64]*Stream
 	fields  map[string]int // attribute names, and how many lines have each
 
-	ungrouped bool // some lines have no pattern yet; guarded by Store.writeMu
+	ungrouped bool        // some lines have no pattern yet; guarded by Store.writeMu
+	counted   atomic.Bool // the totals cover every line; set under Store.writeMu
+	countedTo int64       // until then, the last line ID they cover; guarded by Store.writeMu
 }
 
 type Stream struct {
@@ -187,13 +189,21 @@ func Open(dir string, retention time.Duration) (*Store, error) {
 		s.head.Store(newest*idSpan + maxID.Int64)
 	}
 	for _, d := range s.days {
-		if d.ungrouped {
+		if d.ungrouped || !d.counted.Load() {
 			s.wg.Add(1)
-			go s.groupOldLines()
+			go s.catchUp()
 			break
 		}
 	}
 	return s, nil
+}
+
+// catchUp brings files written by older versions up to date, in the
+// background.
+func (s *Store) catchUp() {
+	defer s.wg.Done()
+	s.groupOldLines()
+	s.countOldLines()
 }
 
 func (s *Store) Close() error {
@@ -222,7 +232,7 @@ func (s *Store) openDay(num int64) (*day, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + totalsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("logstore: %s: %w", filepath.Base(file), err)
 	}
@@ -240,6 +250,10 @@ func (s *Store) openDay(num int64) (*day, error) {
 	}
 	d := &day{num: num, db: db, streams: map[string]*Stream{}, byID: map[int64]*Stream{}, fields: map[string]int{}}
 	db.QueryRow(`SELECT EXISTS (SELECT 1 FROM lines WHERE pattern = 0)`).Scan(&d.ungrouped)
+	if err := d.loadCounted(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("logstore: %s: %w", filepath.Base(file), err)
+	}
 	frows, err := db.Query(`SELECT key, lines FROM fields`)
 	if err != nil {
 		db.Close()
@@ -472,6 +486,7 @@ func (d *day) insert(host string, lines []pendingLine) (int64, int, error) {
 	defer insFTS.Close()
 	fieldCounts := map[string]int{}
 	groups := patternCounts{}
+	totals := lineTotals{}
 
 	created := map[string]*Stream{}
 	var maxID int64
@@ -509,10 +524,16 @@ func (d *day) insert(host string, lines []pendingLine) (int64, int, error) {
 		}
 		stored++
 		groups.add(l.pattern, l.template, l.ts)
+		totals.add(st.ID, l.ts, l.level, l.pattern, id)
 		maxID = max(maxID, id)
 	}
 	if err := groups.save(tx); err != nil {
 		return 0, 0, err
+	}
+	if d.counted.Load() { // otherwise countOldLines will get to these
+		if err := totals.save(tx); err != nil {
+			return 0, 0, err
+		}
 	}
 	for k, n := range fieldCounts {
 		if _, err := tx.Exec(`INSERT INTO fields (key, lines) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET lines = lines + excluded.lines`, k, n); err != nil {
@@ -712,22 +733,10 @@ func (d *day) where(q Query, c compiled) (clause string, args []any, ok bool) {
 		}
 		conds = append(conds, "stream IN ("+strings.Join(ids, ",")+")")
 	}
-	if c.levels != nil {
-		if len(c.levels) == 0 {
-			return "", nil, false
-		}
-		var nums []string
-		for _, n := range c.levels {
-			nums = append(nums, fmt.Sprint(n))
-		}
-		conds = append(conds, "level IN ("+strings.Join(nums, ",")+")")
+	if c.levels != nil && len(c.levels) == 0 {
+		return "", nil, false
 	}
-	if len(c.patterns) > 0 {
-		conds = append(conds, "pattern IN ("+joinNums(c.patterns)+")")
-	}
-	if len(c.notPatterns) > 0 {
-		conds = append(conds, "pattern NOT IN ("+joinNums(c.notPatterns)+")")
-	}
+	conds = append(conds, c.lineConds()...)
 	match := []string{}
 	if fts.match != "" {
 		match = append(match, fts.match)
@@ -745,15 +754,39 @@ func (d *day) where(q Query, c compiled) (clause string, args []any, ok bool) {
 			match = append(match, pre)
 		}
 	}
+	if len(match) == 0 && fts.exclude == "" {
+		return strings.Join(conds, " AND "), args, true
+	}
+	// The full-text index knows nothing of time. Without a range of IDs it
+	// would list a word's every match that day, even to search a minute.
+	words := "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?"
+	if lo, hi, ok := d.idRange(q.From, q.To); ok {
+		words += fmt.Sprintf(" AND rowid BETWEEN %d AND %d", lo, hi)
+	}
 	if len(match) > 0 {
-		conds = append(conds, "id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)")
+		conds = append(conds, "id IN ("+words+")")
 		args = append(args, strings.Join(match, " AND "))
 	}
 	if fts.exclude != "" {
-		conds = append(conds, "id NOT IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)")
+		conds = append(conds, "id NOT IN ("+words+")")
 		args = append(args, fts.exclude)
 	}
 	return strings.Join(conds, " AND "), args, true
+}
+
+// lineConds are the conditions on level and pattern.
+func (c compiled) lineConds() []string {
+	var conds []string
+	if c.levels != nil {
+		conds = append(conds, "level IN ("+joinNums(c.levels)+")")
+	}
+	if len(c.patterns) > 0 {
+		conds = append(conds, "pattern IN ("+joinNums(c.patterns)+")")
+	}
+	if len(c.notPatterns) > 0 {
+		conds = append(conds, "pattern NOT IN ("+joinNums(c.notPatterns)+")")
+	}
+	return conds
 }
 
 // days lists open day numbers that overlap [from, to), newest first.
@@ -874,13 +907,12 @@ func (s *Store) Histogram(q Query, step int64) ([]Bucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range s.daysIn(q.From, q.To) {
-		clause, args, ok := d.where(q, c)
-		if !ok {
-			continue
+	for _, p := range s.parts(q, c, step%minuteMs == 0) {
+		sel := `SELECT (ts - ?) / ?, level, count(*) FROM lines WHERE ` + p.clause + ` GROUP BY 1, 2`
+		if p.totals {
+			sel = `SELECT (minute * 60000 - ?) / ?, level, lines FROM totals WHERE ` + p.clause
 		}
-		rows, err := d.db.Query(`SELECT (ts - ?) / ?, level, count(*) FROM lines WHERE `+clause+` GROUP BY 1, 2`,
-			append([]any{q.From, step}, args...)...)
+		rows, err := p.d.db.Query(sel, append([]any{q.From, step}, p.args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -912,13 +944,13 @@ func (s *Store) Count(q Query) (int, error) {
 		return 0, err
 	}
 	total := 0
-	for _, d := range s.daysIn(q.From, q.To) {
-		clause, args, ok := d.where(q, c)
-		if !ok {
-			continue
+	for _, p := range s.parts(q, c, true) {
+		sel := `SELECT count(*) FROM lines WHERE ` + p.clause
+		if p.totals {
+			sel = `SELECT coalesce(sum(lines), 0) FROM totals WHERE ` + p.clause
 		}
 		var n int
-		if err := d.db.QueryRow(`SELECT count(*) FROM lines WHERE `+clause, args...).Scan(&n); err != nil {
+		if err := p.d.db.QueryRow(sel, p.args...).Scan(&n); err != nil {
 			return total, err
 		}
 		total += n
@@ -1107,16 +1139,35 @@ func (s *Store) DeleteHost(host string) error {
 		if len(ids) == 0 {
 			continue
 		}
-		in := strings.Join(ids, ",")
-		if _, err := d.db.Exec(`DELETE FROM lines_fts WHERE rowid IN (SELECT id FROM lines WHERE stream IN (` + in + `))`); err != nil {
-			return err
-		}
-		if _, err := d.db.Exec(`DELETE FROM lines WHERE stream IN (` + in + `)`); err != nil {
-			return err
-		}
-		if _, err := d.db.Exec(`DELETE FROM streams WHERE id IN (` + in + `)`); err != nil {
+		if err := d.deleteStreams(strings.Join(ids, ",")); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// deleteStreams deletes streams and their lines, all or nothing, so the
+// totals never disagree with the lines. in is a list of stream IDs.
+func (d *day) deleteStreams(in string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM lines_fts WHERE rowid IN (SELECT id FROM lines WHERE stream IN (` + in + `))`,
+		`DELETE FROM lines WHERE stream IN (` + in + `)`,
+		`DELETE FROM streams WHERE id IN (` + in + `)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	if err := dropTotals(tx, in); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return d.loadCounted() // new lines can reuse the IDs of deleted ones
 }
